@@ -615,17 +615,26 @@
           const semCest = !U.digits(it.cest) || /^0+$/.test(U.digits(it.cest));
           // fora da relação oficial: nem o CEST nem o NCM (completo, 8 dígitos) constam do Subanexo I — e o usuário não cadastrou o item
           const foraOficial = !!(it.oficial && !it.oficial.cands.length && U.digits(it.ncm).length === 8 && !findMva(mvaTable, it));
-          // Sem CEST
-          if (semCest && !foraOficial) {
+          // Sem CEST (se o XML da NF-e informa o CEST que falta na memória, a nota tem CEST e não há o que pedir por isso)
+          const cestNoXml = U.digits(it.cestXml).length === 7 && !/^0+$/.test(U.digits(it.cestXml));
+          if (semCest && !foraOficial && !cestNoXml) {
             const naLista = !!(it.oficial && it.oficial.cands.length);
-            const exLista = naLista ? it.oficial.cands.slice(0, 3).map(c => `item ${c.item} (CEST ${U.fmtCEST(c.cest)}) — ${c.desc}`).join('; ') + (it.oficial.cands.length > 3 ? `; e mais ${it.oficial.cands.length - 3}` : '') : '';
+            const cands = naLista ? it.oficial.cands : [];
+            // itens da relação que podem abranger o produto (palavra em comum ou descrição genérica): havendo algum, a falta de
+            // CEST não basta para afastar a ST e o achado fica como ponto a conferir, fora do pedido até ser conferido
+            const prov = naLista ? SUB.provaveis(cands, it.descricao) : [];
+            const curta = (s, n) => { s = String(s || ''); if (s.length <= n) return s; const i = s.lastIndexOf(' ', n); return s.slice(0, i > n * 0.6 ? i : n).replace(/[\s,;:]+$/, '') + '…'; };
+            const refItem = p => `${p.e.item} (CEST ${U.fmtCEST(p.e.cest)} — ${curta(p.e.desc, 90)})`;
+            const lista = cands.map(c => `item ${c.item} (CEST ${U.fmtCEST(c.cest)}) — ${c.desc}`).join('; ');
             add('ST_SEM_CEST', ch, it, { revisar: it.icms }, naLista ? {
-              resumo: `NF sem CEST; o NCM ${U.fmtNCM(it.ncm)} aparece no Subanexo I — confira se o produto corresponde à descrição oficial.`,
-              fund: `O item ${itTxt(it)} da ${nfTxt(ch)} foi submetido ao ICMS-ST sem que a nota informasse o CEST. O NCM ${U.fmtNCM(it.ncm)} aparece na relação do Subanexo I do Anexo III do RICMS/MS em: ${exLista}. A substituição tributária alcança apenas os bens que correspondam ao CEST, ao NCM/SH e à descrição da relação (Convênio ICMS 142/2018, cláusula sétima, caput e §§ 1º e 5º): coincidir o NCM não basta. Verificado que o produto não corresponde a nenhuma dessas descrições, requer-se a exclusão do item da cobrança, no valor de ${brl(it.icms)}.`
+              resumo: prov.length
+                ? `NF sem CEST, mas o produto pode estar no item ${refItem(prov[0])}${prov[1] ? ` ou no ${refItem(prov[1])}` : ''} do Subanexo I${prov[0].comuns.length ? '' : ', de descrição genérica'}. A falta de CEST não afasta a ST: confira antes de pedir.`
+                : `NF sem CEST, e o produto não corresponde a nenhum dos ${cands.length} item(ns) do Subanexo I para o NCM ${U.fmtNCM(it.ncm)}.`,
+              fund: `O item ${itTxt(it)} da ${nfTxt(ch)} foi submetido ao ICMS-ST sem que a nota informasse o CEST. Para o NCM ${U.fmtNCM(it.ncm)}, o Subanexo I do Anexo III do RICMS/MS relaciona apenas: ${lista}. A substituição tributária alcança somente os bens que correspondam, ao mesmo tempo, ao CEST, ao NCM/SH e à descrição da relação (Convênio ICMS 142/2018, cláusula sétima, caput e §§ 1º e 5º): coincidir o NCM não basta. O produto não corresponde a nenhuma dessas descrições; requer-se a exclusão do item da cobrança, no valor de ${brl(it.icms)}.`
             } : {
               resumo: `NF sem CEST para o item${it.cestXml ? ` (XML: ${U.fmtCEST(it.cestXml)})` : ''} — conferir enquadramento na ST.`,
               fund: `O item ${itTxt(it)} da ${nfTxt(ch)} foi submetido ao ICMS-ST sem que a nota informasse o CEST. A substituição tributária alcança apenas os bens identificados nos Anexos do Convênio ICMS 142/2018 e reproduzidos na legislação estadual pelo CEST, NCM/SH e descrição (cláusula sétima, caput e §§ 1º e 5º); se a descrição do produto não corresponder à de item da relação, a ST não se aplica. Verificado que o produto não corresponde a nenhum item do Subanexo I do Anexo III do RICMS/MS, requer-se a exclusão do item da cobrança, no valor de ${brl(it.icms)}.`
-            }, naLista ? { forca: 'atencao' } : {});
+            }, { forca: naLista && !prov.length ? 'moderada' : 'atencao' }); // sem a relação para comparar, também é ponto a conferir
           }
           // Fora da relação de ST: relação oficial (Subanexo I) ou, sem ela, tabela do usuário marcada como completa
           const foraUsuario = !sub && S.tabelaSTCompleta && mvaTable.length && !it.mvaRef;

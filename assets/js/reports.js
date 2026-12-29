@@ -113,8 +113,8 @@
     const ped = pedidoEFazenda(model, fs, opts.daems || {});
     const excl = new Map(), linhasPed = [];
     ped.forEach(g => {
-      g.desvincular.forEach(n => { excl.set(n.chargeId, n.revisar); linhasPed.push({ numero: n.numero, item: '(NF inteira)', ncm: '', cest: '', icms: n.icmsNF, excluir: n.revisar, motivo: n.descricao }); });
-      g.alterar.forEach(n => { excl.set(n.chargeId, n.revisar); n.itens.forEach(i => { const it = model.itemsById.get(i.itemId) || {}; linhasPed.push({ numero: n.numero, item: i.descricaoItem, ncm: i.ncm, cest: it.cest || '', icms: i.icms, excluir: i.revisar, motivo: i.descricao }); }); });
+      g.desvincular.forEach(n => { excl.set(n.chargeId, n.revisar); linhasPed.push({ numero: n.numero, item: '(NF inteira)', ncm: '', cest: '', icms: n.icmsNF, excluir: n.revisar, motivo: n.descricaoTexto || n.descricao }); });
+      g.alterar.forEach(n => { excl.set(n.chargeId, n.revisar); n.itens.forEach(i => { const it = model.itemsById.get(i.itemId) || {}; linhasPed.push({ numero: n.numero, item: i.descricaoItem, ncm: i.ncm, cest: it.cest || '', icms: i.icms, excluir: i.revisar, motivo: i.descricaoTexto || i.descricao }); }); });
     });
     const totalRev = U.round2(U.sum([...excl.values()]));
     const charges = model.charges.filter(ch => ch.companyId === opts.companyId && ch.referencia === opts.referencia && ch.tipo === opts.tipo);
@@ -241,6 +241,9 @@
     NF_DEST: 'INSCRICAO', ST_RETIDO: 'ST_REMETENTE', EQ_ME: 'ISENTO', EQ_MEI: 'ISENTO', EQ_ME_VERIF: 'ISENTO',
     ST_CALCULO: 'ERRO', ST_CREDITO: 'ERRO', ST_MVA_TAB: 'ERRO', ST_MVA_DIV: 'ERRO', ST_DESPESAS: 'ERRO', EQ_PERC: 'ERRO', EQ_CALCULO: 'ERRO', DUP_BASES: 'ERRO'
   };
+  /** Vai para o pedido do e-Fazenda: achado ativo, com valor a revisar e — se for ponto a conferir ("Atenção") — conferido e
+   *  marcado "Incluir no pedido". O pedido leva só argumentos que se sustentam; o resto fica listado à parte. */
+  const entraNoPedido = f => f.valorRevisar > 0 && !['descartado', 'indeferido'].includes(f.status) && (f.forca !== 'atencao' || f.status === 'pedir');
   /** Corta no limite do campo, numa palavra inteira. */
   function cortar(s, n) {
     s = String(s || '').replace(/\s+/g, ' ').trim();
@@ -251,67 +254,256 @@
   }
   const semPontoFinal = s => String(s || '').trim().replace(/[.;]+$/, '');
   /** Texto só com letras sem acento, números e espaços (campo Descrição do e-Fazenda). */
-  const semEspeciais = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();  /** Justificativa curta, escrita para a SEFAZ, de cada tipo de achado (com a norma principal). */
-  // com o nº do DAEMS (dae), o texto informa o recolhimento do que continua devido — cabe nos 199 caracteres
-  const caber = (comCit, semCit) => comCit.length <= LIM_JUST - 1 ? comCit : semCit;
+  const semEspeciais = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const pc = v => `${U.fmt(v, 2).replace(/,00$/, '')}%`;
+  // espaço da Justificativa para os textos dos achados: menor quando o pedido acrescenta o recolhimento do ICMS-ST correto
+  let limTextos = LIM_JUST - 1;
+  /** Sem parêntese aberto no fim (corte no meio de uma citação). */
+  const semParenteseAberto = s => { const i = s.lastIndexOf('('); return i > s.lastIndexOf(')') ? s.slice(0, i).replace(/[\s,;:–-]+$/, '') : s; };
+  /** O primeiro texto que cabe na Justificativa, do mais completo ao mais curto (o último é cortado, se preciso). */
+  const caber = (...op) => op.find(t => t && t.length <= limTextos) || semParenteseAberto(cortar(op[op.length - 1], limTextos));
+  const ordemItem = n => String(n).split('.').map(Number);
+  /** Itens do Subanexo I agrupados em sequência: "31.0 a 31.2, 62.0 a 62.3 e 64.0". */
+  function faixaItens(nums) {
+    const g = [];
+    U.uniq(nums.map(String)).sort((a, b) => { const x = ordemItem(a), y = ordemItem(b); return x[0] - y[0] || (x[1] || 0) - (y[1] || 0); }).forEach(n => {
+      const [k, d] = ordemItem(n), u = g[g.length - 1];
+      if (u && u.k === k && d === u.d + 1) { u.fim = n; u.d = d; } else g.push({ k, d, ini: n, fim: n });
+    });
+    const partes = g.map(x => x.ini === x.fim ? x.ini : `${x.ini} a ${x.fim}`);
+    return partes.length > 1 ? `${partes.slice(0, -1).join(', ')} e ${partes[partes.length - 1]}` : (partes[0] || '');
+  }
+  // com o nº do DAEMS (dae), o texto informa o recolhimento do que continua devido
+  const recolhe = (nome, fem, v, dae) => `; ${fem ? 'a' : 'o'} ${nome} de ${U.brl(v)} será ${fem ? 'recolhida' : 'recolhido'} ${dae ? `no DAEMS ${dae}` : 'em DAEMS próprio'}`;
+  const destDe = (f, it) => (it && it.dest && it.dest.valor) || (/degust|brinde|amostra/i.test(f.resumo) ? 'degustacao' : /ativo/i.test(f.resumo) ? 'ativo' : 'uso_consumo');
+  const situacaoDe = f => { const r = String(f.resumo || ''); return /devolvida/i.test(r) ? 'devolvida' : /cancelada/i.test(r) ? 'cancelada' : /não realizada/i.test(r) ? 'nao_realizada' : /desconhecida/i.test(r) ? 'desconhecida' : ''; };
+  const achar = (s, re) => (String(s || '').match(re) || [])[1] || '';
+
+  /** Descrição (até 99 caracteres; o e-Fazenda só aceita letras sem acento, números e espaços): o motivo em poucas palavras. */
+  const DESCR = {
+    DUP_ST_EQ: () => 'Item sujeito à ST cobrado também na Equalização',
+    DUP_BASES: () => 'Bases de cálculo somadas acima do valor da NF',
+    DUP_PERIODO: f => { const m = String(f.resumo || '').match(/referência (\d{2})\/(\d{4})/); return m ? `NF já cobrada na referência de ${MESES[+m[1] - 1]} de ${m[2]}` : 'NF já cobrada em outra referência'; },
+    DUP_ITEM: () => 'Item repetido na memória de cálculo',
+    ST_RETIDO: f => f.tipo === 'EQ' ? 'ICMS ST retido na NF não cabe Equalização' : 'ICMS ST já retido pelo remetente na NF',
+    NF_DEST: () => 'NF emitida para outro destinatário',
+    NF_SITUACAO: f => ({ devolvida: 'NF devolvida integralmente', cancelada: 'NF cancelada pelo emitente', nao_realizada: 'Operação não realizada mercadoria não recebida', desconhecida: 'Operação desconhecida pelo destinatário' })[situacaoDe(f)] || 'Operação não realizada',
+    ST_CALCULO: () => 'Erro no cálculo do ICMS ST do item',
+    ST_CREDITO: () => 'Crédito da operação própria deduzido a menor',
+    ST_MVA_TAB: () => 'MVA aplicada acima da prevista no Subanexo I',
+    ST_MVA_DIV: () => 'MVA diferente da aplicada ao mesmo produto',
+    ST_SEM_CEST: () => 'Produto sem CEST e fora das descrições do Subanexo I',
+    ST_FORA_TAB: f => `NCM ${U.digits(f.ncm)} fora da relação de ST do Subanexo I`,
+    ST_USO: (f, it) => ({ degustacao: 'Brinde ou degustação sem revenda', ativo: 'Bem do ativo imobilizado sem revenda' })[destDe(f, it)] || 'Mercadoria para uso e consumo sem revenda',
+    // insumo de estabelecimento com fabricação: mesma descrição do pedido homologado ("Insumo para fabricacao confeitaria")
+    ST_INSUMO: f => f.cnaeInd ? (/^1091/.test(U.digits(f.cnaeInd)) ? 'Insumo para fabricação confeitaria' : 'Insumo para fabricação própria') : 'Insumo no preparo de alimentos sem revenda',
+    ST_DESPESAS: () => 'Despesas sem relação com a operação na base ST',
+    EQ_PERC: () => 'Percentual da Equalização acima do devido',
+    EQ_CALCULO: () => 'Erro no cálculo da Equalização do item',
+    EQ_ME: () => 'ME isenta da Equalização Decreto 16177 de 2023',
+    EQ_ME_VERIF: () => 'ME isenta da Equalização Decreto 16177 de 2023',
+    EQ_MEI: () => 'MEI dispensado da Equalização'
+  };
+  /** Descrição de um ou dois motivos (o de maior valor primeiro), sem "e mais…": se os dois não cabem, fica o principal. */
+  function descricaoDe(ord, itemDe) {
+    const ds = U.uniq(ord.map(f => DESCR[f.ruleId] ? DESCR[f.ruleId](f, itemDe(f)) : semPontoFinal(f.regra)));
+    const minusc = s => /^[A-Z]{2,}\b/.test(s) ? s : s.charAt(0).toLowerCase() + s.slice(1);
+    const dois = ds.length > 1 ? `${ds[0]} e ${minusc(ds[1])}` : ds[0];
+    const texto = semEspeciais(dois).length <= LIM_DESC ? dois : ds[0];
+    return { texto, campo: cortar(semEspeciais(texto), LIM_DESC) };
+  }
+
+  /** Justificativa (até 199 caracteres), escrita para quem analisa o pedido: o fato, com os números do item, e a norma. */
   const CURTO = {
-    ST_USO: (f, dae) => {
-      const dest = /degust|brinde|amostra/i.test(f.resumo) ? 'degustação/brinde' : 'uso e consumo';
-      const dev = f.valorDevido ? `; o DIFAL de ${U.brl(f.valorDevido)}, será recolhido ${dae ? `no DAEMS ${dae}` : 'em DAEMS próprio'}` : '';
-      const t = `Mercadoria para ${dest}, não revendida${dev}`;
-      return caber(`${t} (CF art. 150 §7º; LC 87/96 art. 10)`, t);
+    ST_USO: (f, c) => {
+      const dest = { degustacao: 'brinde/degustação', ativo: 'o ativo imobilizado' }[destDe(f, c.it)] || 'uso e consumo';
+      const t = `Mercadoria para ${dest}, não revendida: sem a saída presumida, não cabe ST com MVA`;
+      if (f.valorDevido === 0) return caber(`${t}, e a empresa é isenta do DIFAL (CF, art. 150, § 7º; Dec. nº 16.177/2023, art. 1º, II)`, `${t}, e a empresa é isenta do DIFAL (Dec. nº 16.177/2023, art. 1º, II)`);
+      const dev = f.valorDevido ? recolhe('DIFAL', false, f.valorDevido, c.dae) : '';
+      return caber(`${t}, só o DIFAL (CF, art. 150, § 7º; Conv. ICMS 142/2018, cl. 12ª)${dev}`, `${t}, só o DIFAL (Conv. ICMS 142/2018, cl. 12ª)${dev}`, `${t}, só o DIFAL${dev}`);
     },
-    ST_INSUMO: (f, dae) => {
-      const dev = f.valorDevido ? `; a Equalização de ${U.brl(f.valorDevido)}, será recolhida ${dae ? `no DAEMS ${dae}` : 'em DAEMS próprio'}` : '';
+    ST_INSUMO: (f, c) => {
+      const dev = f.valorDevido ? recolhe('Equalização', true, f.valorDevido, c.dae) : '';
       if (f.cnaeInd) {
         // redação de pedido homologado pela SEFAZ/MS (insumo de confeitaria, CNAE 10.91-1-02, ref. 09/2026)
         if (!dev) {
           const longo = `Mercadoria destinada a insumo no processo de fabricação própria (CNAE ${f.cnaeInd}) conforme a Cláusula 9ª, I e III, do Convênio ICMS 142/2018 e o Art. 57, I, da Lei Estadual nº 1.810/1997`;
-          if (longo.length <= LIM_JUST - 1) return longo;
+          if (longo.length <= limTextos) return longo;
         }
-        const t = `Insumo na fabricação própria (CNAE ${f.cnaeInd})${dev}`;
-        return caber(`${t} (Conv. ICMS 142/2018, cl. 9ª; Lei 1.810/97, art. 57, I)`, caber(`${t} (Conv. ICMS 142/2018, cl. 9ª)`, t));
+        const t = `Insumo na fabricação própria (CNAE ${f.cnaeInd}), não revendido`;
+        return caber(`${t} (Conv. ICMS 142/2018, cl. 9ª; Lei 1.810/97, art. 57, I)${dev}`, `${t} (Conv. ICMS 142/2018, cl. 9ª)${dev}`, `${t}${dev}`);
       }
-      const t = `Insumo usado no preparo de alimentos, não revendido${dev}`;
-      return caber(`${t} (CF art. 150 §7º; Dec. 15.055/2018)`, t);
+      const t = 'Insumo no preparo dos alimentos vendidos, não revendido: não cabe ST com MVA';
+      if (f.valorDevido === 0) return caber(`${t}, e a empresa é isenta da Equalização (CF, art. 150, § 7º; Dec. nº 16.177/2023, art. 1º, III)`, `${t}, e a empresa é isenta da Equalização (Dec. nº 16.177/2023, art. 1º, III)`);
+      return caber(`${t}, só a Equalização (CF, art. 150, § 7º; Dec. 15.055/2018, art. 3º)${dev}`, `${t}, só a Equalização (Dec. 15.055/2018, art. 3º)${dev}`, `${t}${dev}`);
     },
-    ST_SEM_CEST: () => 'NF sem CEST e produto que não corresponde a item do Subanexo I do Anexo III do RICMS/MS: não sujeito à ST (Conv. ICMS 142/2018, cl. 7ª)',
-    ST_FORA_TAB: (f, dae) => {
-      const dev = f.valorDevido ? `; a Equalização de ${U.brl(f.valorDevido)}, será recolhida ${dae ? `no DAEMS ${dae}` : 'em DAEMS próprio'}` : '';
-      const t = `NCM ${U.fmtNCM(f.ncm)} fora do Subanexo I do RICMS/MS${dev}`;
-      return caber(`${t} (Conv. ICMS 142/2018, cl. 7ª)`, t);
+    // só entra no pedido quando o produto não se encaixa em item da relação (ou o usuário conferiu): lista os itens do NCM
+    ST_SEM_CEST: (f, c) => {
+      const lei = '(Conv. ICMS 142/2018, cl. 7ª)';
+      const cands = (c.it && c.it.oficial && c.it.oficial.cands) || [];
+      if (!cands.length) return caber(`NF sem CEST, e o produto não corresponde a item do Subanexo I do Anexo III do RICMS/MS: a ST exige NCM e descrição da relação ${lei}`);
+      const ncm = U.fmtNCM(f.ncm);
+      const lista = a => a.length > 1 ? `${a.slice(0, -1).join(', ')} e ${a[a.length - 1]}` : a[0];
+      const minusc = s => /^[A-ZÀ-Ý]{2,}\b/.test(s) ? s : s.charAt(0).toLowerCase() + s.slice(1);
+      // o mais forte: o que a relação traz para a NCM, quando as descrições são curtas ("reservatórios de óleo e mamadeiras")
+      const descs = U.uniq(cands.map(e => minusc(semPontoFinal(String(e.desc || '').replace(/\s+/g, ' ')))));
+      // itens de um segmento só: "31.0 a 31.2 e 62.0"; de vários, pelo CEST (o número do item se repete entre segmentos)
+      const segs = U.uniq(cands.map(e => e.seg || U.digits(e.cest).slice(0, 2)));
+      const aos = cands.length === 1 ? 'ao item' : 'aos itens';
+      const refs = segs.length === 1 ? `${aos} ${faixaItens(cands.map(e => e.item))}` : `${aos} de CEST ${lista(U.uniq(cands.map(e => U.fmtCEST(e.cest))))}`;
+      const exige = `a ST exige NCM e descrição da relação ${lei}`;
+      return caber(
+        descs.length <= 4 ? `NF sem CEST, e na NCM ${ncm} o Subanexo I do RICMS/MS só relaciona ${lista(descs)}; o produto não se enquadra ${descs.length === 1 ? 'nessa descrição' : 'em nenhum deles'}: não sujeito à ST ${lei}` : '',
+        `NF sem CEST, e o produto não corresponde ${refs} da NCM ${ncm} no Subanexo I do RICMS/MS: ${exige}`,
+        `NF sem CEST, e o produto não corresponde aos itens da NCM ${ncm} no Subanexo I do RICMS/MS: ${exige}`,
+        `NF sem CEST, e o produto não corresponde aos itens da NCM ${ncm} no Subanexo I do RICMS/MS ${lei}`);
     },
-    DUP_ST_EQ: () => 'Mesmo item cobrado na ST e na Equalização; a Equalização não se aplica a mercadoria sujeita à ST (Dec. 15.055/2018, art. 3º, §1º, II, a)',
-    DUP_ITEM: () => 'Linha repetida na memória de cálculo: o mesmo item foi cobrado mais de uma vez (CTN, art. 165)',
-    DUP_PERIODO: f => `${semPontoFinal(f.resumo)}: mesmo fato gerador cobrado duas vezes (CTN, art. 165)`
+    ST_FORA_TAB: (f, c) => {
+      const sub = c.model && c.model.subanexo;
+      const cest = U.digits(f.cest) && !/^0+$/.test(U.digits(f.cest)) ? ` e CEST ${U.fmtCEST(f.cest)}` : '';
+      const dev = f.valorDevido ? recolhe('Equalização', true, f.valorDevido, c.dae) : '';
+      const t = `NCM ${U.fmtNCM(f.ncm)}${cest} fora do Subanexo I do Anexo III do RICMS/MS`;
+      const dec = sub && sub.ultimoDecreto ? ` (com alterações até o ${sub.ultimoDecreto})` : '';
+      return caber(`${t}${dec}: mercadoria não sujeita à ST (Conv. ICMS 142/2018, cl. 7ª)${dev}`, `${t}: mercadoria não sujeita à ST (Conv. ICMS 142/2018, cl. 7ª)${dev}`, `${t}: não sujeita à ST${dev}`);
+    },
+    ST_CALCULO: (f, c) => {
+      const it = c.it || {};
+      if (!(it.bcST > 0) || !(it.aliqIntra > 0)) return caber(`${semPontoFinal(f.resumo)} (LC 87/96, art. 8º, § 5º; Conv. ICMS 142/2018, cl. 13ª)`);
+      const conta = `Base ST de ${U.brl(it.bcST)} × ${pc(it.aliqIntra)} = ${U.brl(U.round2(it.bcST * it.aliqIntra / 100))}, menos o crédito de ${U.brl(it.credito || 0)}`;
+      const t = `${conta}: devido ${U.brl(it.icmsCalc)}; foram cobrados ${U.brl(it.icms)}`;
+      // sem o "devido" (versão para quando o pedido acrescenta o ICMS-ST correto a recolher em DAEMS)
+      const tc = `${conta}; foram cobrados ${U.brl(it.icms)}`;
+      return caber(`${t} (LC 87/96, art. 8º, § 5º; Conv. ICMS 142/2018, cl. 13ª)`, `${t} (LC 87/96, art. 8º, § 5º)`, `${tc} (LC 87/96, art. 8º, § 5º)`, t, tc);
+    },
+    ST_CREDITO: (f, c) => {
+      const it = c.it || {}, r = String(f.resumo || '');
+      const cred = U.round2(it.credito || 0), esperado = U.round2(cred + f.valorRevisar);
+      const aliq = achar(r, /alíquota de ([\d.,]+%) destacada/).replace(/,00(?=%)/, ''), uf = r.match(/remetente em ([A-Z]{2}) com destino a MS — ([\d.,]+%)/);
+      const motivo = /XML/.test(r) ? 'destacado na NF-e' : aliq ? `pela alíquota de ${aliq} destacada na NF` : /importada/.test(r) ? 'a 4% de mercadoria importada' : uf ? `a ${uf[2].replace(/,00(?=%)/, '')} de ${uf[1]} para MS` : '';
+      const t0 = cred > 0
+        ? `Crédito da operação própria deduzido de ${U.brl(cred)}, mas o ICMS próprio é ${U.brl(esperado)}${motivo ? `, ${motivo}` : ''}`
+        : `O ICMS da operação própria, de ${U.brl(esperado)}${motivo ? `, ${motivo},` : ','} não foi deduzido do ICMS-ST`;
+      const t = cred > 0 ? `${t0}: a diferença deve ser deduzida` : t0;
+      return caber(`${t} (CF, art. 155, § 2º, I; LC 87/96, art. 8º, § 5º)`, `${t} (LC 87/96, art. 8º, § 5º)`, `${t0} (LC 87/96, art. 8º, § 5º)`, t, t0);
+    },
+    ST_MVA_TAB: (f, c) => {
+      const it = c.it || {}, ref = it.mvaRef || {};
+      if (it.mvaAj === null || it.mvaAj === undefined || it.mvaTab === null || it.mvaTab === undefined) return caber(`${semPontoFinal(f.resumo)} (LC 87/96, art. 8º, § 4º)`);
+      const onde = !ref.oficial ? 'prevista no RICMS/MS para a mercadoria'
+        : ref.itens && ref.itens.length === 1 ? `do item ${ref.itens[0].item} (CEST ${U.fmtCEST(ref.itens[0].cest)}) do Subanexo I do RICMS/MS`
+          : `do Subanexo I do RICMS/MS, a maior dos itens da NCM ${U.fmtNCM(f.ncm)}`;
+      const mva = `MVA ajustada aplicada de ${pc(it.mvaAj)}, acima da de ${pc(it.mvaTab)}`;
+      const lei = '(LC 87/96, art. 8º, § 4º)', dev = `; recalculado, o ICMS-ST devido é ${U.brl(f.valorDevido)}`;
+      const curta = ref.oficial ? `${mva} do Subanexo I do RICMS/MS` : `${mva} ${onde}`;
+      // as duas últimas, sem o "devido": para quando o pedido acrescenta o ICMS-ST correto a recolher em DAEMS
+      return caber(`${mva} ${onde}${dev} ${lei}`, `${curta}${dev} ${lei}`, `${mva} ${onde}${dev}`, `${mva} ${onde} ${lei}`, `${curta} ${lei}`, curta);
+    },
+    ST_MVA_DIV: (f, c) => {
+      const it = c.it || {}, min = achar(f.resumo, /× ([\d.,]+%)/).replace(/,00(?=%)/, '');
+      const lei = '(LC 87/96, art. 8º, II, "c")';
+      if (!min || it.mvaOrig === null || it.mvaOrig === undefined) return caber(`${semPontoFinal(f.resumo)} ${lei}`);
+      const t0 = `MVA original de ${pc(it.mvaOrig)} neste item e de ${min} no mesmo produto em outras NFs`;
+      const t = `${t0}: erro de parametrização; com a menor, o ICMS-ST devido é ${U.brl(f.valorDevido)}`;
+      return caber(`${t} ${lei}`, t, `${t0}: erro de parametrização ${lei}`, `${t0} ${lei}`, t0);
+    },
+    ST_DESPESAS: (f, c) => {
+      const it = c.it || {}, lei = '(LC 87/96, art. 8º, II, "b")';
+      if (!(it.outros > 0 && it.valorTotal > 0)) return caber(`${semPontoFinal(f.resumo)} ${lei}`);
+      const t0 = `Despesas acessórias de ${U.brl(it.outros)} (${U.fmt(it.outros / it.valorTotal * 100, 0)}% da mercadoria) somadas à base ST com MVA`;
+      const t = `${t0}, sem ser frete, seguro ou encargo da mercadoria`;
+      return caber(`${t} ${lei}`, `${t0} ${lei}`, t, t0);
+    },
+    ST_RETIDO: (f, c) => {
+      const it = c.it || {};
+      const v = it.xmlItem && it.xmlItem.vICMSST > 0 ? U.brl(it.xmlItem.vICMSST) : achar(f.resumo, /(R\$\s?[\d.,]*\d)/);
+      return f.tipo === 'EQ'
+        ? caber(`ICMS-ST de ${v} retido pelo remetente na própria NF-e (XML): a Equalização não se aplica a mercadoria sujeita à ST (Dec. 15.055/2018, art. 3º, § 1º, II, "a")`)
+        : caber(`O remetente reteve o ICMS-ST de ${v} na própria NF-e (XML), como substituto tributário: nova cobrança do mesmo imposto é duplicidade (Conv. ICMS 142/2018, cl. 8ª e 18ª)`);
+    },
+    DUP_ST_EQ: (f, c) => {
+      const st = c.it && c.it.dupST && c.model ? c.model.itemsById.get(c.it.dupST) : null;
+      const ja = st ? `Item já cobrado no ICMS-ST (${U.brl(st.icms)}, ref. ${U.refLabel(st.referencia)})` : 'O mesmo item já foi cobrado no ICMS-ST';
+      return caber(`${ja}: a Equalização não se aplica a mercadoria sujeita à ST (Dec. 15.055/2018, art. 3º, § 1º, II, "a"); cobrança em duplicidade`, `${ja}: a Equalização não se aplica a mercadoria sujeita à ST (Dec. 15.055/2018, art. 3º, § 1º, II, "a")`);
+    },
+    DUP_BASES: f => {
+      const m = String(f.resumo || '').match(/= (R\$\s?[\d.,]*\d) > valor da NF (R\$\s?[\d.,]*\d)/);
+      const t = m ? `As bases da ST e da Equalização somam ${m[1]}, acima do valor da NF (${m[2]}): há itens cobrados em duplicidade` : `${semPontoFinal(f.resumo)}: há itens cobrados em duplicidade`;
+      return caber(`${t} (Dec. 15.055/2018, art. 3º, § 1º, II, "a"; LC 87/96, art. 8º)`, `${t} (Dec. 15.055/2018, art. 3º, § 1º, II, "a")`, t);
+    },
+    DUP_ITEM: f => {
+      const n = achar(f.resumo, /aparece (\d+) vezes/), x = achar(f.resumo, /XML: (\d+)/);
+      const t = `Linha idêntica lançada ${n || 'mais de uma'} ${n ? 'vezes' : 'vez'} na memória de cálculo${x ? `, mas o XML da NF-e só tem ${x} ${+x === 1 ? 'ocorrência' : 'ocorrências'}` : ''}: o mesmo item foi cobrado em duplicidade`;
+      return caber(`${t} (CTN, art. 165, I)`, t);
+    },
+    DUP_PERIODO: f => {
+      const m = String(f.resumo || '').match(/referência (\d{2}\/\d{4}) \((R\$\s?[\d.,]*\d)\)/);
+      const t = m ? `NF já cobrada na referência ${m[1]} (${m[2]}): o mesmo fato gerador não pode ser exigido duas vezes` : `${semPontoFinal(f.resumo)}: o mesmo fato gerador não pode ser exigido duas vezes`;
+      return caber(`${t} (CTN, art. 165, I; Res. SEFAZ nº 3.033/2019, art. 2º)`, `${t} (CTN, art. 165, I)`, t);
+    },
+    NF_DEST: f => {
+      const cnpj = achar(f.resumo, /(\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2})/);
+      return caber(`NF-e emitida para outro destinatário${cnpj ? ` (CNPJ ${cnpj}, conforme o XML)` : ''}, vinculada por engano a esta inscrição (Res. SEFAZ nº 3.033/2019, arts. 1º e 2º)`);
+    },
+    NF_SITUACAO: f => ({
+      devolvida: 'NF-e devolvida integralmente: sem a entrada definitiva da mercadoria, não ocorre o fato gerador da cobrança (LC 87/96, art. 12; CTN, art. 114)',
+      cancelada: 'NF-e cancelada pelo emitente: a operação não ocorreu e não há fato gerador para a cobrança (LC 87/96, art. 12; CTN, art. 114)',
+      nao_realizada: 'Operação não realizada: a mercadoria não foi recebida (evento na NF-e, Ajuste SINIEF 07/2005); sem fato gerador (LC 87/96, art. 12; CTN, art. 114)',
+      desconhecida: 'Operação desconhecida pelo destinatário (evento na NF-e, Ajuste SINIEF 07/2005): não há fato gerador (LC 87/96, art. 12; CTN, art. 114)'
+    })[situacaoDe(f)] || caber(`${semPontoFinal(f.resumo)} (LC 87/96, art. 12; CTN, art. 114)`),
+    EQ_PERC: f => {
+      const m = String(f.resumo || '').match(/Aplicado ([\d.,]+%); correto ([\d.,]+%) \(origem ([A-Z]{2})?(, importado)?\)/);
+      if (!m) return caber(`${semPontoFinal(f.resumo)} (Dec. 15.055/2018, art. 5º)`);
+      const sem00 = s => s.replace(/,00(?=%)/, '');
+      const t = `Aplicado ${sem00(m[1])}, mas o percentual da Equalização é ${sem00(m[2])}: alíquota interna de MS menos a interestadual${m[4] ? ' de mercadoria importada' : m[3] ? ` de ${m[3]}` : ''}`;
+      return caber(`${t} (Dec. 15.055/2018, art. 5º; Res. SF nº ${m[4] ? '13/2012' : '22/1989'})`, `${t} (Dec. 15.055/2018, art. 5º)`, t);
+    },
+    EQ_CALCULO: (f, c) => {
+      const it = c.it || {};
+      if (!(it.base > 0)) return caber(`${semPontoFinal(f.resumo)} (Dec. 15.055/2018, arts. 4º e 5º)`);
+      const t = `Base de ${U.brl(it.base)} (mercadoria, frete, IPI e despesas, sem MVA) × ${pc(it.percentual)} = ${U.brl(it.icmsCalc)} devido; foram cobrados ${U.brl(it.icms)}`;
+      return caber(`${t} (Dec. 15.055/2018, arts. 4º e 5º)`, t);
+    },
+    EQ_ME: f => {
+      const r = String(f.resumo || '');
+      const rb = achar(r, /receita bruta do ano anterior de (R\$\s?[\d.,]*\d)/), lim = achar(r, /\(limite (R\$\s?[\d.,]*\d)\)/) || 'R$ 360.000,00';
+      const quem = /lista de benefici/i.test(r) ? 'Microempresa na lista de beneficiários da SEFAZ/MS' : rb ? `Microempresa com receita bruta de ${rb} no ano anterior (limite ${lim})` : 'Microempresa com receita bruta do ano anterior de até R$ 360.000,00';
+      return caber(`${quem}: isenta do ICMS Equalização nas aquisições desde 01/05/2023 (Dec. nº 16.177/2023, art. 1º, III)`);
+    },
+    EQ_ME_VERIF: () => caber('Microempresa com receita bruta do ano anterior de até R$ 360.000,00: isenta do ICMS Equalização nas aquisições desde 01/05/2023 (Dec. nº 16.177/2023, art. 1º, III)'),
+    EQ_MEI: () => caber('Contribuinte MEI: dispensado do ICMS Equalização Simples Nacional (Dec. nº 13.115/2011, art. 1º, II, red. Dec. nº 15.184/2019)')
   };
-  /** Texto curto de um achado: o resumo e a norma principal. */
-  function curto(f, dae) {
-    if (CURTO[f.ruleId]) return CURTO[f.ruleId](f, dae);
+  /** Justificativa de um achado: o texto do tipo de achado ou, sem ele, o resumo e a norma principal. */
+  function curto(f, ctx) {
+    if (CURTO[f.ruleId]) return CURTO[f.ruleId](f, ctx);
     const cit = (global.RST_LEGAL.citacoes(f.baseLegal || [])[0] || '');
-    return `${semPontoFinal(f.resumo)}${cit ? ` (${cit})` : ''}`;
+    return caber(`${semPontoFinal(f.resumo)}${cit ? ` (${cit})` : ''}`, semPontoFinal(f.resumo));
   }
 
-  function camposPedido(fs, valor, daems) {
+  /** Motivo, Descrição e Justificativa de uma linha do pedido. `extra`: frase acrescentada no fim (o recolhimento do
+   *  ICMS-ST correto), com espaço reservado — os textos dos achados escolhem a versão que cabe com ela, sem corte no meio. */
+  function camposPedido(fs, valor, daems, model, extra) {
     const ord = fs.slice().sort((a, b) => b.valorRevisar - a.valorRevisar);
     const principal = ord[0];
     const motivoKey = MOTIVO_DA_REGRA[principal.ruleId] || 'OUTROS';
-    // o campo Descrição do e-Fazenda não aceita caracteres especiais: só letras sem acento, números e espaços (sem o valor, que a SEFAZ revisa)
-    // insumo de estabelecimento com fabricação: mesma descrição do pedido homologado ("Insumo para fabricacao confeitaria")
-    const nomeRegra = principal.ruleId === 'ST_INSUMO' && principal.cnaeInd ? (/^1091/.test(U.digits(principal.cnaeInd)) ? 'Insumo para fabricacao confeitaria' : 'Insumo para fabricacao propria') : principal.regra;
-    const descricao = cortar(semEspeciais(`${nomeRegra}${ord.length > 1 ? ` e mais ${ord.length - 1}` : ''}`), LIM_DESC);
+    const itemDe = f => (model && f.itemId ? model.itemsById.get(f.itemId) || null : null);
+    // Descrição: o motivo em palavras (sem o valor, que a SEFAZ revisa) — no máximo dois, nunca "e mais…"
+    const desc = descricaoDe(ord, itemDe);
     // junta achados inteiros enquanto couberem; só o primeiro pode ser cortado. O texto com o nº do DAEMS vem primeiro.
     const D = global.RST_DAEMS;
-    const textos = U.uniq(ord.map(f => curto(f, D && daems ? D.numeroDo(daems, f) : '')));
+    const sufixo = extra ? `; ${extra}` : '';
+    const lim = LIM_JUST - 1 - sufixo.length;
+    let textos;
+    limTextos = lim;
+    try { textos = U.uniq(ord.map(f => curto(f, { it: itemDe(f), model, dae: D && daems ? D.numeroDo(daems, f) : '' }))); } finally { limTextos = LIM_JUST - 1; }
     textos.sort((a, b) => (/DAEMS/.test(b) ? 1 : 0) - (/DAEMS/.test(a) ? 1 : 0));
     let justificativa = '';
     textos.forEach((t, i) => {
       const prox = justificativa ? `${justificativa}; ${t}` : t;
-      if (i === 0) justificativa = cortar(prox, LIM_JUST - 1);
-      else if (prox.length + 1 <= LIM_JUST) justificativa = prox;
+      if (i === 0) justificativa = cortar(prox, lim);
+      else if (prox.length <= lim) justificativa = prox;
     });
-    justificativa = semPontoFinal(justificativa) + '.';
-    return { motivo: MOTIVOS[motivoKey], motivoKey, descricao, justificativa };
+    justificativa = semPontoFinal(justificativa) + sufixo + '.';
+    return { motivo: MOTIVOS[motivoKey], motivoKey, descricao: desc.campo, descricaoTexto: desc.texto, justificativa };
   }
 
   function pedidoEFazenda(model, findings, daems) {
@@ -328,7 +520,7 @@
         const daNota = x.findings.filter(f => f.escopo === 'nota');
         if (daNota.some(f => f.integral)) { // motivo da nota inteira (devolução, cancelamento, outro destinatário, ME isenta…)
           const fsN = daNota.filter(f => f.integral);
-          desvincular.push(Object.assign(base, { revisar: ch.valorICMS }, camposPedido(fsN.length ? fsN : x.findings, ch.valorICMS, daems)));
+          desvincular.push(Object.assign(base, { revisar: ch.valorICMS }, camposPedido(fsN.length ? fsN : x.findings, ch.valorICMS, daems, model)));
           return;
         }
         const porItem = U.groupBy(x.findings.filter(f => f.escopo === 'item'), f => f.itemId);
@@ -343,16 +535,11 @@
           const residual = U.round2(icms - liquido);
           const dae = !subst && D && ch.tipo === 'ST' && residual > 0.005 ? D.numeroPor(daems, ch.companyId, ch.referencia, 'ST') : '';
           const excluir = subst || dae ? icms : liquido;
-          const campos = camposPedido(ifs, excluir, daems);
-          if (dae) {
-            const extra = `o ICMS-ST correto de ${U.brl(residual)}, será recolhido no DAEMS ${dae}`;
-            const j = semPontoFinal(campos.justificativa);
-            campos.justificativa = (j.length + extra.length + 3 <= LIM_JUST ? `${j}; ${extra}` : `${cortar(j.replace(/\s*\([^)]*\)\s*$/, ''), LIM_JUST - extra.length - 3)}; ${extra}`) + '.';
-          }
+          const campos = camposPedido(ifs, excluir, daems, model, dae ? `o ICMS-ST correto de ${U.brl(residual)} será recolhido no DAEMS ${dae}` : '');
           return Object.assign({ itemId, ncm: it.ncm || '', descricaoItem: it.descricao || '', valorTotal: it.valorTotal || 0, icms, revisar: excluir, liquido, emGuia: subst || dae ? residual : 0 }, campos);
         }).sort((a, b) => b.revisar - a.revisar);
         // achado da nota sem item (ex.: bases acima do valor da NF): vai como linha da própria nota
-        daNota.forEach(f => itens.push(Object.assign({ ncm: '', descricaoItem: '(nota inteira)', valorTotal: ch.valorNF || 0, icms: ch.valorICMS, revisar: f.valorRevisar, liquido: f.valorRevisar, emGuia: 0 }, camposPedido([f], f.valorRevisar, daems))));
+        daNota.forEach(f => itens.push(Object.assign({ ncm: '', descricaoItem: '(nota inteira)', valorTotal: ch.valorNF || 0, icms: ch.valorICMS, revisar: f.valorRevisar, liquido: f.valorRevisar, emGuia: 0 }, camposPedido([f], f.valorRevisar, daems, model))));
         if (itens.length) alterar.push(Object.assign(base, { revisar: U.round2(Math.min(ch.valorICMS || Infinity, U.sum(itens, i => i.revisar))), itens }));
       });
       return {
@@ -597,5 +784,5 @@
     return { linhas: aoa.length - 1 };
   }
 
-  global.RST_REPORTS = { consolidar, exportarExcel, requerimentoHTML, baixarWord, imprimirHTML, listaEFazenda, pedidoEFazenda, exportarPedidoEFazenda, LIM_DESC, LIM_JUST, exportarProdutosST, produtosSOSReforma, exportarSOSReforma, exportarItens, exportarEntradas, exportarMemoria, wrapDoc, CSS_DOC };
+  global.RST_REPORTS = { consolidar, exportarExcel, requerimentoHTML, baixarWord, imprimirHTML, listaEFazenda, pedidoEFazenda, exportarPedidoEFazenda, entraNoPedido, LIM_DESC, LIM_JUST, exportarProdutosST, produtosSOSReforma, exportarSOSReforma, exportarItens, exportarEntradas, exportarMemoria, wrapDoc, CSS_DOC };
 })(window);

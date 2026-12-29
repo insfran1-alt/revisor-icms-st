@@ -195,19 +195,21 @@
    * que é o DIFAL, a Equalização ou o próprio tributo residual. Economia = C − D. */
   function analisarEconomia(model, findings, S, daems) {
     const R = global.RST_REPORTS;
-    const pedidos = R.pedidoEFazenda(model, findings, daems);
+    // os mesmos achados do pedido no e-Fazenda: ponto a conferir ("Atenção") só depois de marcado "Incluir no pedido"
+    const doPedido = R.entraNoPedido ? findings.filter(R.entraNoPedido) : findings;
+    const pedidos = R.pedidoEFazenda(model, doPedido, daems);
     const devidos = new Map();
-    apurar(model, findings, S, daems).forEach(g => g.linhas.forEach(l => devidos.set(l.itemId, { tipo: l.tipo, devido: l.devido })));
+    apurar(model, doPedido, S, daems).forEach(g => g.linhas.forEach(l => devidos.set(l.itemId, { tipo: l.tipo, devido: l.devido })));
     const linhas = [];
     pedidos.forEach(g => {
       const comum = { empresa: g.empresa, referencia: g.referencia, tributo: g.tipo };
-      g.desvincular.forEach(n => linhas.push(Object.assign({}, comum, { numero: n.numero, cnpj: n.cnpj, razao: n.razao, acao: 'Desvincular a NF', item: '(nota inteira)', ncm: '', motivo: n.motivo, regra: n.descricao, cobrado: n.icmsNF, excluir: n.revisar, devido: 0, modalidade: 'Exclusão total' })));
+      g.desvincular.forEach(n => linhas.push(Object.assign({}, comum, { numero: n.numero, cnpj: n.cnpj, razao: n.razao, acao: 'Desvincular a NF', item: '(nota inteira)', ncm: '', motivo: n.motivo, regra: n.descricaoTexto || n.descricao, cobrado: n.icmsNF, excluir: n.revisar, devido: 0, modalidade: 'Exclusão total' })));
       g.alterar.forEach(n => n.itens.forEach(i => {
         const d = devidos.get(i.itemId);
         // o que continua devido: DIFAL/Equalização/ICMS-ST correto em DAEMS próprio, ou o que fica na própria cobrança
         const devido = d ? d.devido : U.round2(Math.max(0, i.icms - (i.liquido ?? i.revisar)));
         const modalidade = d ? TIPOS[d.tipo].curto : devido <= 0.005 ? 'Exclusão total' : g.tipo === 'ST' ? TIPOS.ST.curto : 'Equalização residual (mesmo tributo)';
-        linhas.push(Object.assign({}, comum, { numero: n.numero, cnpj: n.cnpj, razao: n.razao, acao: 'Alterar item', item: i.descricaoItem, ncm: i.ncm, motivo: i.motivo, regra: i.descricao, cobrado: i.icms, excluir: i.revisar, devido, modalidade }));
+        linhas.push(Object.assign({}, comum, { numero: n.numero, cnpj: n.cnpj, razao: n.razao, acao: 'Alterar item', item: i.descricaoItem, ncm: i.ncm, motivo: i.motivo, regra: i.descricaoTexto || i.descricao, cobrado: i.icms, excluir: i.revisar, devido, modalidade }));
       }));
     });
     linhas.forEach(l => { l.economia = U.round2(l.cobrado - l.devido); });

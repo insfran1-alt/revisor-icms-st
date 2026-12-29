@@ -212,7 +212,46 @@
     }).slice(0, limite);
   }
 
+  /* ============================================================
+   * Enquadramento provável de produto sem CEST: entre os itens que abrangem o NCM, os que têm palavra da descrição
+   * do produto ou são genéricos ("outros", "demais", "diversos", "não especificados") — estes alcançam o que sobra do NCM
+   * ============================================================ */
+  // palavras que não identificam a mercadoria, nas descrições da relação e nas das notas
+  const VAZIAS = new Set(`DE DA DO DAS DOS E OU EM NO NA NOS NAS COM SEM PARA POR PELO PELA PELOS PELAS AO AOS UM UMA QUE SE
+    TIPO TIPOS EXCETO INCLUSIVE INCLUINDO MESMO MESMA MESMOS MESMAS OUTRO OUTROS OUTRA OUTRAS DEMAIS DIVERSO DIVERSOS DIVERSA DIVERSAS
+    PRODUTO PRODUTOS ARTIGO ARTIGOS CLASSIFICADO CLASSIFICADOS CLASSIFICADA CLASSIFICADAS CEST NCM ITEM ITENS POSICAO SUBPOSICAO
+    CODIGO CODIGOS ANTERIORMENTE ESPECIFICADO ESPECIFICADOS ESPECIFICADA ESPECIFICADAS NAO RELACIONADO RELACIONADOS RELACIONADA
+    RELACIONADAS INDUSTRIALIZADO INDUSTRIALIZADOS INDUSTRIALIZADA INDUSTRIALIZADAS USO CONTEUDO IGUAL INFERIOR SUPERIOR ACIMA ABAIXO
+    ATE DESTINADO DESTINADOS DESTINADA DESTINADAS PROPRIO PROPRIA PROPRIOS PROPRIAS DENOMINACAO COMERCIAL INDEPENDENTEMENTE
+    UND UNID UNIDADE UNIDADES CXA CAIXA PCT PACOTE FARDO GRS PCS KIT MINI SUPER MEGA MAXI NOVO NOVA TRADICIONAL ORIGINAL
+    SABOR SABORES SORTIDO SORTIDOS SORTIDA SORTIDAS`.split(/\s+/));
+  // singular aproximado: PÃES → PAO, PAPÉIS → PAPEL, BOMBONS → BOMBOM, COLHERES → COLHER, COPOS → COPO
+  const raiz = t => t.replace(/[AO]ES$/, 'AO').replace(/AIS$/, 'AL').replace(/EIS$/, 'EL').replace(/OIS$/, 'OL').replace(/NS$/, 'M').replace(/([RZS])ES$/, '$1').replace(/S$/, '');
+  const palavras = s => U.uniq(U.tokens(s).filter(t => t.length >= 3 && !/\d/.test(t) && !VAZIAS.has(t)).map(raiz));
+  // mesma palavra, abreviação da nota (BISC → BISCOITO, DESC → DESCARTAVEL) ou mesma raiz (SALGADO × SALGADINHO)
+  const parecidas = (p, r) => {
+    if (p === r) return true;
+    if ((p.length >= 4 && r.startsWith(p)) || (r.length >= 4 && p.startsWith(r))) return true;
+    const n = Math.min(p.length, r.length);
+    let i = 0; while (i < n && p[i] === r[i]) i++;
+    return i >= 5 && i >= Math.ceil(n * 0.75);
+  };
+  const GENERICO = /\b(OUTR[OA]S?|DEMAIS|DIVERS[OA]S)\b|NAO ESPECIFICAD|NAO RELACIONAD/;
+  const RESIDUAL = /NAO ESPECIFICAD|NAO RELACIONAD|^(DEMAIS|OUTR[OA]S)\b/;
+  /** Itens (entre os candidatos pelo NCM) que podem abranger o produto, do mais provável ao menos provável. */
+  function provaveis(cands, descricao) {
+    const doProduto = palavras(descricao);
+    return (cands || []).map((e, ordem) => {
+      const desc = U.norm(e.desc);
+      const semExceto = desc.replace(/\bEXCETO\b[^;]*/g, ' '); // o que vem depois de "exceto" não descreve o item
+      const daRelacao = palavras(semExceto);
+      const comuns = doProduto.filter(p => daRelacao.some(r => parecidas(p, r)));
+      const residual = RESIDUAL.test(desc), generico = residual || GENERICO.test(semExceto);
+      return { e, comuns, generico, residual, score: comuns.length * 3 + (residual ? 2 : generico ? 1 : 0), ordem };
+    }).filter(p => p.score > 0).sort((a, b) => b.score - a.score || a.ordem - b.ordem);
+  }
+
   const fmtItem = e => `item ${e.item} (CEST ${U.fmtCEST(e.cest)})`;
 
-  global.RST_SUB = { lerDocx, lerDocumentXml, indice, buscarItem, pesquisar, fmtItem };
+  global.RST_SUB = { lerDocx, lerDocumentXml, indice, buscarItem, pesquisar, provaveis, fmtItem };
 })(window);

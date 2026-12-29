@@ -564,7 +564,8 @@
    * Recolhimentos (DAEMS) — DIFAL e Equalização que continuam devidos nos itens revisados
    * ============================================================ */
   const DA = () => global.RST_DAEMS;
-  const gruposDaems = (findings) => DA().apurar(App.model, findings || App.model.findings.filter(inScope), E.settingsOf(App.state), App.state.daems);
+  // sem lista própria (requerimento), valem os achados do pedido no e-Fazenda: "Atenção" só depois de marcado "Incluir no pedido"
+  const gruposDaems = (findings) => DA().apurar(App.model, findings || App.model.findings.filter(inScope).filter(R.entraNoPedido), E.settingsOf(App.state), App.state.daems);
   /** Aviso dos DAEMS que faltam informar (para o requerimento e o 1º pedido). */
   function avisoDaems(grupos) {
     if (!grupos.length) return '';
@@ -2163,11 +2164,11 @@
           <li>Em <b>Notas e itens → Entradas escrituradas</b>: com a <b>Relação de Produtos por Nota</b> da Domínio ou o <b>SPED Fiscal</b> do mês importados, aparecem <b>todos</b> os itens das notas de entrada — inclusive os que a SEFAZ não cobrou —, com o CFOP lançado, a classificação (uso e consumo, ativo, revenda, bonificação, devolução…), a origem (outro estado ou o próprio) e a cobrança da SEFAZ de cada item. A <b>destinação</b> de cada item (uso e consumo, ativo, brinde, insumo, revenda) pode ser marcada na coluna Destinação ou, para vários itens de uma vez, selecionando-os — com ou sem cobrança da SEFAZ. Ela fica gravada no produto e vale também para o item cobrado pela SEFAZ que corresponde a ele; em <b>Automático</b>, vale o CFOP escriturado. Para o uso e consumo, o ativo e o brinde vindos de outro estado, o app calcula o <b>DIFAL</b> (filtro <b>Com DIFAL</b>), pelo método escolhido em Tabelas e regras (base dupla "por dentro" ou diferença simples): com o item na memória da SEFAZ, valem os dados da NF-e (custo com IPI e frete, crédito, alíquotas); sem ele, os da escrituração, com o frete, o IPI e as despesas da nota rateados pelo valor contábil, a alíquota interestadual pela UF do fornecedor (4% para importados, pela origem no CST) e a interna de MS. Abate o ICMS-ST retido na nota, zera para a ME isenta (Dec. nº 16.177/2023) e compara com o que a SEFAZ cobrou no item e na NF; passe o mouse no valor para ver a conta. O Excel traz o cálculo item a item e a aba <b>DIFAL por nota</b>. A escrituração também aparece na lista de notas, na de itens (filtro e agrupamento por CFOP escriturado), na memória de cálculo e na ficha da NF.</li>
           <li><b>Seleção de várias notas e itens:</b> marque as caixas (ou "Selecionar os N" para o filtro inteiro, em todas as páginas). Com notas marcadas: situação em lote e "Ver os itens"; com itens marcados: destinação em lote e "Mostrar só os selecionados".</li>
           <li><b>Busca com vários valores:</b> nas barras de busca, tecle <b>Enter</b> depois de cada valor, separe com <b>;</b> ou vírgula, ou <b>cole uma lista</b> (por exemplo, números de NF copiados de uma coluna do Excel). Cada valor vira uma etiqueta e aparece o que tiver qualquer um deles. Nos filtros das colunas da memória de cálculo, separe os valores com ";".</li>
-          <li>Gere o <b>Excel</b> (com base legal e fundamentação), o <b>requerimento</b> (Word/PDF) e a <b>lista para o e-Fazenda</b>.</li>
+          <li>Gere o <b>Excel</b> (com base legal e fundamentação), o <b>requerimento</b> (Word/PDF) e a <b>lista para o e-Fazenda</b>. No pedido do e-Fazenda, a <b>Descrição</b> diz o motivo em palavras e a <b>Justificativa</b> traz os números do item e a norma; achados de força <i>Atenção</i> ficam numa lista à parte até serem conferidos.</li>
           <li>Botão <b>SOS Reforma</b> (tela Revisão): gera a relação dos produtos no modelo do SOS Reforma — CNPJ, NCM, Descrição, GTIN e Código do Produto, um produto por linha — para conferir NCM e classificação. Vale a empresa e a referência escolhidas no topo; a empresa precisa ter CNPJ cadastrado.</li>
         </ol>
         <h3>Relação oficial de mercadorias com ST</h3>
-        <p>O app traz a relação do <b>Subanexo I do Anexo III do RICMS/MS</b> (CEST, NCM, descrição e MVA original e ajustada a 4%, 7% e 12%). Com ela, confere a MVA aplicada pela SEFAZ em cada item de ST, aponta mercadoria fora da lista e mostra a descrição oficial para comparar com o produto. Item sem CEST na nota é procurado pelo NCM, valendo o item de classificação mais específica. Para usar uma versão mais nova, salve o Subanexo como .docx no Word e importe em <i>Tabelas e regras</i>.</p>
+        <p>O app traz a relação do <b>Subanexo I do Anexo III do RICMS/MS</b> (CEST, NCM, descrição e MVA original e ajustada a 4%, 7% e 12%). Com ela, confere a MVA aplicada pela SEFAZ em cada item de ST, aponta mercadoria fora da lista e mostra a descrição oficial para comparar com o produto. Item sem CEST na nota é procurado pelo NCM, valendo o item de classificação mais específica. A falta de CEST, sozinha, não afasta a ST: o app compara a descrição do produto com os itens do NCM e, se algum pode abrangê-lo (palavra em comum ou item genérico, como "outros pães" ou "demais"), aponta o item provável e deixa o achado como ponto a conferir, fora do pedido no e-Fazenda até você conferir e marcar <i>Incluir no pedido</i>. Para usar uma versão mais nova, salve o Subanexo como .docx no Word e importe em <i>Tabelas e regras</i>.</p>
         <h3>O pedido na SEFAZ/MS</h3>
         <p>Pela Resolução SEFAZ nº 3.033/2019, o optante pelo Simples Nacional pede a revisão eletrônica no e-Fazenda (módulo Informações Fiscais). É <b>um pedido por mês de referência e por tributo</b> — por isso o sistema consolida tudo antes. Até o vencimento, as NFs contestadas ficam desvinculadas até a decisão (15 dias úteis). Depois, use o e-SAP (nova revisão, reconsideração ou restituição — Res. SEFAZ nº 3.426/2025).</p>
         <h3>Dica para o Simples Nacional</h3>
@@ -2263,11 +2264,25 @@
 
   function openEFazenda(origem) {
     const doReq = origem === 'req' && App.reqOpts;
-    const fs = (doReq ? reqFindings() : filteredFindings()).filter(f => f.valorRevisar > 0);
+    const ativos = (doReq ? reqFindings() : filteredFindings()).filter(f => f.valorRevisar > 0 && !['descartado', 'indeferido'].includes(f.status));
+    // só argumentos que se sustentam: ponto a conferir ("Atenção") entra depois de conferido e marcado "Incluir no pedido"
+    const fs = ativos.filter(R.entraNoPedido);
+    const fora = ativos.filter(f => !R.entraNoPedido(f));
     const txt = R.listaEFazenda(App.model, fs);
     const grupos = R.pedidoEFazenda(App.model, fs, App.state.daems);
     const aviso = avisoDaems(gruposDaems(fs));
     App.efazGrupos = grupos;
+    const noPedido = new Set();
+    grupos.forEach(g => g.alterar.forEach(n => n.itens.forEach(i => { if (i.itemId) noPedido.add(i.itemId); })));
+    const blocoFora = fora.length ? `<div class="card efz-grupo">
+      <div class="card-head"><h3>Fora do pedido: ${fora.length} ponto(s) a conferir</h3><span class="pill atencao">${U.brl(U.sum(fora, f => f.valorRevisar))}</span></div>
+      <div class="card-pad stack"><div class="small muted">O argumento destes achados só se sustenta depois de conferido (por exemplo, produto sem CEST que pode estar num item do Subanexo I). Se, conferido, o pedido couber, clique em <b>Incluir no pedido</b>.</div>
+        <div class="table-wrap"><table class="data"><thead><tr><th>Nota fiscal</th><th>Item</th><th>Achado</th><th>Por que ficou fora</th><th class="num">Valor</th><th></th></tr></thead><tbody>
+        ${fora.map(f => `<tr><td class="nowrap"><b>${h(f.numero)}</b><div class="sub">${h(f.tipo === 'ST' ? 'ICMS-ST' : f.tipo === 'EQ' ? 'Equalização' : f.tipo)} · ref. ${h(U.refLabel(f.referencia))}</div></td>
+          <td class="small">${h(f.descricao || '(nota inteira)')}${f.itemId && noPedido.has(f.itemId) ? '<div class="sub">o item segue no pedido por outro motivo</div>' : ''}</td>
+          <td class="small">${h(f.regra)}</td><td class="small">${h(f.resumo)}</td><td class="num">${U.brl(f.valorRevisar)}</td>
+          <td><button class="btn sm" type="button" data-act="efz-incluir" data-fid="${h(f.id)}" data-origem="${doReq ? 'req' : ''}">Incluir no pedido</button></td></tr>`).join('')}
+        </tbody></table></div></div></div>` : '';
     const copia = (t, lim) => `<div class="efz-campo"><span>${h(t)}</span><span class="efz-acoes">${lim ? `<span class="tiny muted">${t.length}/${lim}</span>` : ''}<button class="btn sm ghost" type="button" data-act="copy-text" data-text="${h(t)}" title="Copiar">${ic('copy')}</button></span></div>`;
     const nfCel = n => `<b>${h(n.numero)}</b><div class="sub">${h(U.fmtCNPJ(n.cnpj))}${n.uf ? '/' + h(n.uf) : ''}${n.razao ? ' · ' + h(n.razao) : ''}</div>`;
     const blocos = grupos.map(g => `<div class="card efz-grupo">
@@ -2285,9 +2300,10 @@
           </tbody></table></div></div>`).join('') : '<div class="muted small">Nenhum item para alterar.</div>'}
       </div></div>`).join('');
     openModal(`<div class="mh"><h3>Pedido no e-Fazenda — Revisão de NF</h3>${doReq ? `<button class="btn ghost" type="button" data-act="open-req" data-cid="${h(App.reqOpts.companyId)}" data-ref="${h(App.reqOpts.referencia)}">${ic('doc')} Voltar ao requerimento</button>` : ''}<button class="btn" type="button" data-act="export-efaz" ${grupos.length ? '' : 'disabled'}>${ic('download')} Excel</button><button class="btn" type="button" data-act="copy-efaz">${ic('copy')} Copiar resumo</button><button class="btn icon ghost" type="button" data-act="close-modal" aria-label="Fechar">${ic('x')}</button></div>
-      <div class="mb stack"><div class="callout">Montado como a tela <b>Informações Fiscais → Revisão de NF</b>: a aba <b>Notas a Desvincular</b> recebe a nota inteira; a aba <b>Notas a Alterar</b>, item a item. Em cada linha, escolha o <b>Motivo</b> indicado e, no quadro "Confirmação de Dados", cole a <b>Descrição</b> (até ${R.LIM_DESC} caracteres) e a <b>Justificativa</b> (até ${R.LIM_JUST}). ${doReq ? 'Considera os mesmos achados do requerimento (empresa, referência, tributo e forças escolhidos lá).' : 'Considera os achados do filtro atual da Revisão, sem os descartados.'} Este é o <b>1º pedido</b> (até o vencimento); o requerimento em Word serve para o e-SAP (nova revisão, reconsideração ou restituição). Um pedido por mês de referência e por tributo.</div>
+      <div class="mb stack"><div class="callout">Montado como a tela <b>Informações Fiscais → Revisão de NF</b>: a aba <b>Notas a Desvincular</b> recebe a nota inteira; a aba <b>Notas a Alterar</b>, item a item. Em cada linha, escolha o <b>Motivo</b> indicado e, no quadro "Confirmação de Dados", cole a <b>Descrição</b> (até ${R.LIM_DESC} caracteres) e a <b>Justificativa</b> (até ${R.LIM_JUST}). ${doReq ? 'Considera os mesmos achados do requerimento (empresa, referência, tributo e forças escolhidos lá).' : 'Considera os achados do filtro atual da Revisão, sem os descartados.'} Pontos de força "Atenção" só entram depois de conferidos e marcados "Incluir no pedido"${fora.length ? ` — ${fora.length} ficaram fora (lista no fim)` : ''}. Este é o <b>1º pedido</b> (até o vencimento); o requerimento em Word serve para o e-SAP (nova revisão, reconsideração ou restituição). Um pedido por mês de referência e por tributo.</div>
       ${aviso}
       ${blocos || '<div class="muted">Nenhum valor a revisar no filtro atual.</div>'}
+      ${blocoFora}
       <textarea id="efaz-text" hidden readonly>${h(txt)}</textarea></div>`);
   }
 
@@ -2544,6 +2560,16 @@
       renderRequerimento();
     },
     'open-efazenda': el => openEFazenda(el.dataset.origem),
+    'efz-incluir': el => {
+      const id = el.dataset.fid;
+      const dec = App.state.decisions[id] || {};
+      dec.status = 'pedir'; dec.atualizadoEm = new Date().toISOString();
+      App.state.decisions[id] = dec;
+      recompute(); persist(); renderNav();
+      if (App.ui.view === 'revisao') renderRevResults();
+      openEFazenda(el.dataset.origem);
+      toast('Achado marcado "Incluir no pedido" e levado ao pedido.', 'ok');
+    },
     'copy-efaz': async () => { if (await U.copy($('#efaz-text').value)) toast('Resumo copiado.', 'ok'); },
     'export-efaz': () => { try { const n = R.exportarPedidoEFazenda(App.efazGrupos || []); toast(`Planilha do pedido gerada: ${n} linha(s).`, 'ok'); } catch (e) { toast('Erro: ' + h(e.message), 'err'); } },
     'add-company': () => { App.state.companies.push(newCompany({ razaoSocial: 'Nova empresa' })); commit(); toast('Empresa criada — preencha os dados no cartão.', 'ok'); },
