@@ -512,8 +512,10 @@
     const X = global.XLSX, L = global.RST_LEGAL, CL = global.RST_VENDAS.CLASSES_ENT;
     const tipoNome = t => ({ ST: 'ICMS-ST', EQ: 'Equalização', DIFAL: 'DIFAL' }[t] || t);
     const fsPorItem = U.groupBy(model.findings.filter(f => f.itemId && !['descartado', 'indeferido'].includes(f.status)), f => f.itemId);
+    const origemDest = d => (d && d.origem === 'usuario' ? 'Marcada por você' : d && d.origem === 'cfop' ? 'CFOP escriturado' : '');
+    const vazio = v => (v === null || v === undefined ? '' : v);
     const linhas = rows.map(r => {
-      const N = r.nota, c = model.companies.get(N.companyId), s = r.sefaz;
+      const N = r.nota, c = model.companies.get(N.companyId), s = r.sefaz, D = r.difal;
       const d = s.find(x => x.dest && x.dest.valor);
       const fs = s.flatMap(x => fsPorItem[x.id] || []);
       return {
@@ -521,22 +523,49 @@
         'Emissão': U.brDate(N.emissao), 'Entrada': U.brDate(N.entrada), 'Fornecedor': N.fornecedor, 'CNPJ do fornecedor': U.fmtCNPJ(N.cnpj), 'UF': N.uf,
         'Origem': r.inter ? 'Outro estado' : 'Próprio estado', 'Item': r.item, 'Código': r.cod, 'Produto': r.nome, 'NCM': U.fmtNCM(r.ncm), 'CST/CSOSN': r.cst,
         'CFOP escriturado': r.cfop, 'Classificação pelo CFOP': (CL[r.classe] || {}).nome || '', 'CFOP x UF': r.cfopIncoerente ? 'CFOP não confere com a UF do fornecedor' : '',
+        'Destinação': r.dest && r.dest.valor ? L.DESTINACOES[r.dest.valor] : '', 'Destinação definida por': origemDest(r.dest),
         'Quantidade': r.qtd, 'Valor (R$)': r.valor, 'Desconto (R$)': r.desconto, 'ICMS-ST na escrituração (R$)': r.icmsST,
         'Cobrança da SEFAZ na NF': U.uniq(N.cobrancas.map(ch => `${tipoNome(ch.tipo)} ${U.refLabel(ch.referencia)}`)).join('; ') || 'Sem cobrança',
         'Tributo cobrado no item': U.uniq(s.map(x => tipoNome(x.tipo))).join(' e '), 'ICMS cobrado no item (R$)': s.length ? U.round2(U.sum(s, x => x.icms)) : '',
         'Descrição na memória da SEFAZ': U.uniq(s.map(x => x.descricao)).join(' | '),
-        'Destinação no app': d ? L.DESTINACOES[d.dest.valor] + (d.dest.origem === 'usuario' ? '' : ' (sugestão)') : '',
-        'Achados': U.uniq(fs.map(f => L.REGRAS[f.ruleId].nome)).join('; ')
+        'Destinação no item cobrado': d ? L.DESTINACOES[d.dest.valor] + (d.dest.origem === 'usuario' ? '' : ' (sugestão)') : '',
+        'Achados': U.uniq(fs.map(f => L.REGRAS[f.ruleId].nome)).join('; '),
+        'DIFAL: valor da operação (R$)': D ? D.valor : '', 'Frete, IPI e despesas rateados (R$)': D && D.fonte.startsWith('escrituração') && r.acessorios ? r.acessorios : '',
+        'Alíq. interestadual (%)': D ? D.aliqInter : '', 'Fonte da alíq. interestadual': D ? D.aliqInterFonte : '', 'Alíq. interna (%)': D ? D.aliqIntra : '',
+        'ICMS da origem (R$)': D ? D.icmsOrigem : '', 'Base do DIFAL (R$)': D ? D.base : '', 'DIFAL calculado (R$)': D ? D.difal : '',
+        'DIFAL devido (R$)': D ? D.devido : '', 'Isenção': D ? D.motivoIsencao : '', 'Cobrado no item − DIFAL devido (R$)': D ? vazio(D.dif) : '',
+        'Cálculo': D ? (D.metodo === 'simples' ? 'Diferença simples de alíquotas' : 'Base dupla, "por dentro"') : '', 'Dados do cálculo': D ? D.fonte : ''
       };
     });
+    const moeda = l => (l ? Object.keys(l).map((k, i) => (/\(R\$\)/.test(k) ? i : -1)).filter(i => i >= 0) : []);
+    const filtro = (ws, l) => { if (l.length) ws['!autofilter'] = { ref: X.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: l.length, c: Object.keys(l[0]).length - 1 } }) }; };
     const ws = X.utils.json_to_sheet(linhas.length ? linhas : [{ 'Aviso': 'Nenhum item no filtro.' }]);
-    ws['!cols'] = [26, 16, 9, 6, 7, 10, 10, 34, 19, 5, 13, 5, 12, 44, 11, 9, 9, 28, 22, 10, 12, 11, 12, 22, 14, 12, 44, 20, 40].map(w => ({ wch: w }));
-    setMoneyFormat(ws, [20, 21, 22, 25]);
-    if (linhas.length) ws['!autofilter'] = { ref: X.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: linhas.length, c: Object.keys(linhas[0]).length - 1 } }) };
+    ws['!cols'] = [26, 16, 9, 6, 7, 10, 10, 34, 19, 5, 13, 5, 12, 44, 11, 9, 9, 28, 22, 16, 16, 10, 12, 11, 12, 22, 14, 12, 44, 20, 40, 14, 14, 10, 34, 10, 12, 12, 12, 12, 30, 14, 24, 40].map(w => ({ wch: w }));
+    setMoneyFormat(ws, moeda(linhas[0]));
+    filtro(ws, linhas);
+    // DIFAL por nota: todos os itens com DIFAL de cada nota da lista, ao lado do DIFAL que a SEFAZ cobrou na NF
+    const notas = U.uniq(rows.map(r => r.nota)).filter(N => N.nDifal);
+    const pn = notas.map(N => {
+      const c = model.companies.get(N.companyId), its = N.itens.filter(r => r.difal);
+      const outras = N.cobrancas.filter(ch => ch.tipo !== 'DIFAL');
+      return {
+        'Empresa': nomeEmpresa(c), 'Escrituração': `${N.formato} ${U.refLabel(N.ref)}`, 'NF': +N.nf || N.nf, 'Emissão': U.brDate(N.emissao), 'Entrada': U.brDate(N.entrada),
+        'Fornecedor': N.fornecedor, 'CNPJ do fornecedor': U.fmtCNPJ(N.cnpj), 'UF': N.uf, 'Itens com DIFAL': its.length,
+        'Valor da operação (R$)': U.round2(U.sum(its, r => r.difal.valor)), 'DIFAL calculado (R$)': U.round2(U.sum(its, r => r.difal.difal)),
+        'ICMS-ST retido na NF (R$)': U.round2(U.sum(its, r => r.difal.retido)), 'DIFAL devido (R$)': N.difal,
+        'DIFAL cobrado pela SEFAZ na NF (R$)': N.difalCobrado || '', 'Cobrado − devido (R$)': N.difalCobrado ? U.round2(N.difalCobrado - N.difal) : '',
+        'Outras cobranças da SEFAZ na NF': U.uniq(outras.map(ch => `${tipoNome(ch.tipo)} ${U.refLabel(ch.referencia)}: ${U.brl(+ch.valorICMS || 0)}`)).join('; ')
+      };
+    });
+    const wn = X.utils.json_to_sheet(pn.length ? pn : [{ 'Aviso': 'Nenhum item com DIFAL nesta lista: uso e consumo, ativo ou brinde vindo de outro estado.' }]);
+    wn['!cols'] = [26, 16, 9, 10, 10, 34, 19, 5, 9, 14, 14, 14, 14, 16, 14, 50].map(w => ({ wch: w }));
+    setMoneyFormat(wn, moeda(pn[0]));
+    filtro(wn, pn);
     const wb = X.utils.book_new();
     X.utils.book_append_sheet(wb, ws, 'Entradas escrituradas');
+    X.utils.book_append_sheet(wb, wn, 'DIFAL por nota');
     X.writeFile(wb, `entradas-escrituradas${referencia ? '-' + referencia : ''}-${U.today()}.xlsx`);
-    return { itens: linhas.length, notas: U.uniq(rows.map(r => r.nota.id)).length };
+    return { itens: linhas.length, notas: U.uniq(rows.map(r => r.nota.id)).length, difal: U.round2(U.sum(rows.filter(r => r.difal), r => r.difal.devido)) };
   }
 
   /* ---------------- Memória de cálculo (grade) — as colunas e linhas que estão na tela, com autofiltro ---------------- */

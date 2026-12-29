@@ -1280,17 +1280,73 @@
   }
   const CLASSE = k => V().CLASSES_ENT[k] || V().CLASSES_ENT.outra;
   const USO = ['uso', 'uso_st', 'ativo'];
-  const FILTROS_ENT = [['', 'Todos'], ['uso_inter', 'Uso e consumo ou ativo de outro estado'], ['uso', 'Uso e consumo ou ativo'], ['revenda', 'Revenda ou industrialização'], ['bonif', 'Bonificação ou brinde'], ['devolucao', 'Devoluções'], ['outra', 'Outras']];
+  const FILTROS_ENT = [['', 'Todos'], ['difal', 'Com DIFAL'], ['uso_inter', 'Uso e consumo ou ativo de outro estado'], ['uso', 'Uso e consumo ou ativo'], ['revenda', 'Revenda ou industrialização'], ['bonif', 'Bonificação ou brinde'], ['devolucao', 'Devoluções'], ['outra', 'Outras']];
+  /** Filtro de classificação: vale a destinação marcada no produto; sem ela, a do CFOP escriturado. */
   function passaClasse(r, k) {
+    const c = r.classeEf || r.classe;
     if (!k) return true;
-    if (k === 'uso_inter') return USO.includes(r.classe) && r.inter;
-    if (k === 'uso') return USO.includes(r.classe);
-    if (k === 'revenda') return r.classe === 'revenda' || r.classe === 'revenda_st';
-    if (k === 'outra') return ['servico', 'outra', 'sem'].includes(r.classe);
-    return r.classe === k;
+    if (k === 'difal') return !!r.difal;
+    if (k === 'uso_inter') return USO.includes(c) && r.inter;
+    if (k === 'uso') return USO.includes(c);
+    if (k === 'revenda') return c === 'revenda' || c === 'revenda_st';
+    if (k === 'outra') return ['servico', 'outra', 'sem'].includes(c);
+    return c === k;
   }
   const emEscopoEnt = N => (!App.ui.empresa || N.companyId === App.ui.empresa) && (!App.ui.ref || N.ref === App.ui.ref);
-  const hayEnt = r => [r.nota.nf, 'NF ' + r.nota.nf, r.nota.fornecedor, r.nota.cnpj, U.fmtCNPJ(r.nota.cnpj), r.nota.uf, r.nota.chave, r.cod, r.nome, r.ncm, U.fmtNCM(r.ncm), 'CFOP ' + r.cfop, CLASSE(r.classe).nome, r.gtin, r.sefaz.map(s => `${s.descricao} ${s.cest || ''}`).join(' ')].join(' ');
+  const hayEnt = r => [r.nota.nf, 'NF ' + r.nota.nf, r.nota.fornecedor, r.nota.cnpj, U.fmtCNPJ(r.nota.cnpj), r.nota.uf, r.nota.chave, r.cod, r.nome, r.ncm, U.fmtNCM(r.ncm), 'CFOP ' + r.cfop, CLASSE(r.classe).nome, CLASSE(r.classeEf).nome, r.dest && r.dest.valor ? L.DESTINACOES[r.dest.valor] : '', r.difal ? 'DIFAL' : '', r.gtin, r.sefaz.map(s => `${s.descricao} ${s.cest || ''}`).join(' ')].join(' ');
+  const pc = v => U.fmt(+v || 0, Number.isInteger(+v) ? 0 : 2) + '%';
+  const CLASSE_CURTA = { uso: 'uso e consumo', uso_st: 'uso e consumo', ativo: 'ativo', revenda: 'revenda', revenda_st: 'revenda', bonif: 'bonificação', devolucao: 'devolução', servico: 'serviço', outra: 'outra entrada', sem: 'sem CFOP' };
+
+  /** Grava a destinação nos produtos dos itens escriturados e nos itens cobrados pela SEFAZ que correspondem a eles ('' volta ao CFOP). */
+  function gravarDestEnt(rows, valor) {
+    const itens = [];
+    rows.forEach(r => {
+      itens.push({ companyId: r.nota.companyId, gtin: r.gtin, descricao: r.nome, ncm: r.ncm });
+      r.sefaz.forEach(s => itens.push(s));
+    });
+    return gravarDestinacao(itens, valor);
+  }
+  /** Depois de gravar: refaz a análise, redesenha e devolve os itens escriturados recalculados. */
+  function aposDestEnt(ids) {
+    commit({ render: false });
+    renderNav(); renderNotasView();
+    const X = cruzEnt();
+    return ids.map(id => X.porId.get(id)).filter(Boolean);
+  }
+  const difalTxt = rows => { const c = rows.filter(r => r.difal); return c.length ? ` DIFAL calculado: ${U.brl(U.sum(c, r => r.difal.devido))} em ${c.length} item(ns).` : ''; };
+
+  function setDestEnt(el) {
+    const r = cruzEnt().porId.get(el.dataset.destEnt);
+    if (!r) return;
+    if (!r.nota.companyId) return toast('Esta nota não tem empresa vinculada: vincule a empresa em Importar (ícone de lápis) para gravar a destinação.', 'err', 6000);
+    gravarDestEnt([r], el.value);
+    const novos = aposDestEnt([r.id]);
+    toast(`${el.value ? `Destinação "${L.DESTINACOES[el.value]}" gravada para o produto.` : 'O produto voltou para a destinação pelo CFOP.'}${difalTxt(novos)}`, 'ok', 5000);
+    refocar(`select[data-dest-ent="${CSS.escape(r.id)}"]`);
+  }
+
+  /** DIFAL do item escriturado: devido, conta e comparação com o que a SEFAZ cobrou no item. */
+  function difalCel(r) {
+    const D = r.difal;
+    if (!D) return '<span class="sub">—</span>';
+    const esc = D.fonte.startsWith('escrituração');
+    const tit = [`Valor da operação: ${U.brl(D.valor)}${esc && r.acessorios ? ` (inclui ${U.brl(r.acessorios)} de frete, IPI e despesas da NF, rateados)` : ''}`,
+      `Alíquota interestadual: ${pc(D.aliqInter)} (${D.aliqInterFonte}) · interna: ${pc(D.aliqIntra)}`,
+      D.metodo === 'simples' ? 'Diferença simples de alíquotas sobre o valor da operação' : `ICMS da origem: ${U.brl(D.icmsOrigem)} · base "por dentro": (${U.brl(D.valor)} − ${U.brl(D.icmsOrigem)}) ÷ (1 − ${pc(D.aliqIntra)}) = ${U.brl(D.base)}`,
+      `DIFAL: ${D.metodo === 'simples' ? `${U.brl(D.valor)} × (${pc(D.aliqIntra)} − ${pc(D.aliqInter)})` : `${U.brl(D.base)} × ${pc(D.aliqIntra)} − ${U.brl(D.icmsOrigem)}`} = ${U.brl(D.difal)}`,
+      D.retido ? `ICMS-ST retido na NF: ${U.brl(D.retido)} (abatido)` : '', D.isento ? `Nada a recolher: ${D.motivoIsencao}` : '', `Dados: ${D.fonte}`].filter(Boolean).join('\n');
+    const tc = D.dif === null ? '' : `A SEFAZ cobrou ${U.brl(D.cobrado)} no item (${U.uniq(r.sefaz.map(s => s.tipo === 'EQ' ? 'Equalização' : 'ICMS-ST')).join(' e ')}); o DIFAL devido é ${U.brl(D.devido)}`;
+    const cmp = D.dif === null ? '' : D.dif > 0.009 ? `<div class="sub" title="${h(tc)}">cobrou ${U.brl(D.dif)} a mais</div>` : D.dif < -0.009 ? `<div class="sub aviso-esc" title="${h(tc)}">cobrou ${U.brl(-D.dif)} a menos</div>` : `<div class="sub" title="${h(tc)}">cobrou o mesmo</div>`;
+    return `<div title="${h(tit)}"><b class="small">${D.isento ? 'Isento' : U.brl(D.devido)}</b>
+      ${D.isento ? `<div class="sub nw">calculado ${U.brl(D.difal)}</div>` : `<div class="sub nw">${pc(D.aliqIntra)} − ${pc(D.aliqInter)}</div><div class="sub nw">base ${U.brl(D.base)}</div>`}${D.retido ? `<div class="sub">retido na NF ${U.brl(D.retido)}</div>` : ''}${cmp}</div>`;
+  }
+
+  /** Destinação do item escriturado: grava no produto (e nos itens cobrados que correspondem a ele); "Automático" segue o CFOP. */
+  function destEntSelect(r) {
+    const d = r.dest || {}, cur = d.origem === 'usuario' ? d.valor : '';
+    const dis = r.nota.companyId ? '' : 'disabled title="Nota sem empresa vinculada"';
+    return `<select data-dest-ent="${h(r.id)}" aria-label="Destinação do item ${h(r.nome)}" ${dis}>${Object.entries(L.DESTINACOES).map(([k, v]) => opt(k, v, cur)).join('')}</select>`;
+  }
   /** Itens escriturados no escopo, com os filtros da tela (sem o de classificação, quando "semClasse"). */
   function entRows(semClasse) {
     const f = App.ui.ent, casa = buscaDe(f);
@@ -1325,32 +1381,34 @@
     const f = App.ui.ent;
     if (!nSel && !f.soSel) return '';
     const sefaz = itensSefazSel();
-    return `<div class="bulk"><b>${nSel} item(ns) selecionado(s)</b><span class="small">· ${sefaz.length} com cobrança da SEFAZ localizada</span>
-      <span class="small">Destinação do produto:</span><select data-bulk-dest="ent" aria-label="Destinação dos itens cobrados">${destOpts()}</select>
-      <button class="btn sm" type="button" data-act="aplicar-dest" data-t="ent" ${sefaz.length ? '' : 'disabled'} title="Grava a destinação nos itens cobrados pela SEFAZ que correspondem aos selecionados">Aplicar aos itens cobrados</button>
+    const X = cruzEnt(), sel = [...App.selEnt].map(id => X.porId.get(id)).filter(Boolean), comD = sel.filter(r => r.difal);
+    return `<div class="bulk"><b>${nSel} item(ns) selecionado(s)</b><span class="small">· ${sefaz.length} com cobrança da SEFAZ localizada${comD.length ? ` · DIFAL ${U.brl(U.sum(comD, r => r.difal.devido))} em ${comD.length}` : ''}</span>
+      <span class="small">Destinação do produto:</span><select data-bulk-dest="ent" aria-label="Destinação dos itens selecionados">${Object.entries(L.DESTINACOES).map(([k, v]) => opt(k, k === '' ? 'Automático (pelo CFOP)' : v, App.destLote)).join('')}</select>
+      <button class="btn sm" type="button" data-act="aplicar-dest" data-t="ent" ${nSel ? '' : 'disabled'} title="Grava a destinação nos produtos selecionados e nos itens cobrados pela SEFAZ que correspondem a eles">Aplicar</button>
       <button class="btn sm" type="button" data-act="ent-ver-itens" ${sefaz.length ? '' : 'disabled'}>${ic('list')} Ver nos itens cobrados</button>
       <label class="check small"><input type="checkbox" data-sonly="ent" ${f.soSel ? 'checked' : ''}> Mostrar só os selecionados</label>
       <button class="btn sm ghost" type="button" data-act="sel-clear" data-t="ent">Limpar seleção</button></div>`;
   }
 
   function itemEntHTML(r, fsPorItem) {
-    const N = r.nota, sel = App.selEnt.has(r.id), cl = CLASSE(r.classe), uso = USO.includes(r.classe);
+    const N = r.nota, sel = App.selEnt.has(r.id), cl = CLASSE(r.classeEf || r.classe), uso = USO.includes(r.classe), d = r.dest || {};
     const cob = r.sefaz.length ? r.sefaz.map(s => {
       const fs = fsPorItem[s.id] || [];
       const forca = fs.length ? fs.map(y => y.forca).sort((a, b) => L.FORCAS[a].ordem - L.FORCAS[b].ordem)[0] : '';
       return `<div>${tipoPill(s.tipo)} <b class="small">${U.brl(s.icms)}</b> <span class="sub">ref. ${h(U.refLabel(s.referencia))}</span>${forca ? ' ' + forcaPill(forca) : ''}${s.descricao && U.normKey(s.descricao) !== U.normKey(r.nome) ? `<div class="sub clamp2" title="${h(s.descricao)}">na memória: ${h(s.descricao)}</div>` : ''}</div>`;
     }).join('') : N.cobrancas.length ? `<span class="sub">${N.cobrancas.some(c => c.itens.length) ? 'Item não localizado na memória da NF' : 'NF cobrada; memória de cálculo não importada'}</span>` : '<span class="sub">—</span>';
-    const alvo = r.sefaz.find(s => s.tipo === 'ST') || r.sefaz[0];
-    const dv = alvo && alvo.dest && alvo.dest.valor;
+    // item cobrado no ICMS-ST que a revisão ainda trata como revenda, embora o item escriturado tenha DIFAL
+    const stRev = r.difal ? r.sefaz.filter(s => s.tipo === 'ST' && !V().DEST_DIFAL.includes((s.dest || {}).valor)) : [];
+    const outraUF = USO.includes(r.classeEf || r.classe) || r.difal;
     return `<tr class="${sel ? 'sel' : ''}">
       ${ckCel('ent', r.id, sel, 'Selecionar o item')}
-      <td class="desc"><div class="small strong">${h(r.nome)}</div><div class="sub">Cód. ${h(r.cod)} · item ${h(r.item)}${r.qtd ? ' · qtd ' + h(fmtQtd(r.qtd)) : ''}${r.cst ? ' · CST/CSOSN ' + h(r.cst) : ''}</div></td>
-      <td class="small nowrap">${h(U.fmtNCM(r.ncm) || '—')}</td>
+      <td class="desc"><div class="small strong">${h(r.nome)}</div><div class="sub">Cód. ${h(r.cod)} · item ${h(r.item)}${r.ncm ? ' · NCM ' + h(U.fmtNCM(r.ncm)) : ''}${r.qtd ? ' · qtd ' + h(fmtQtd(r.qtd)) : ''}${r.cst ? ' · CST/CSOSN ' + h(r.cst) : ''}</div></td>
       <td><b class="${uso ? 'cfop-uso' : ''}">${h(r.cfop || '—')}</b>${r.cfopIncoerente ? `<div class="sub aviso-esc" title="CFOP ${r.cfop.charAt(0) === '1' ? 'de entrada do estado' : 'interestadual'} com fornecedor ${N.interestadual ? 'de outro estado' : 'do estado'}">não confere com a UF</div>` : ''}</td>
-      <td><span class="pill ${cl.cls}">${h(cl.nome)}</span>${uso ? `<div class="sub">${r.inter ? 'vindo de outro estado' : 'do próprio estado'}</div>` : ''}</td>
+      <td class="cls"><span class="pill ${cl.cls}">${h(cl.nome)}</span><div class="sub">${d.origem === 'usuario' ? `marcada por você${d.viaSefaz ? ' no item cobrado' : ''}${(r.classeEf || r.classe) !== r.classe ? ` · pelo CFOP seria ${h(CLASSE_CURTA[r.classe] || CLASSE(r.classe).nome)}` : ''}` : 'pelo CFOP'}${outraUF && !r.inter ? ' · do próprio estado' : ''}</div></td>
       <td class="num">${U.brl(r.valor)}${r.icmsST ? `<div class="sub">ICMS-ST ${U.brl(r.icmsST)}</div>` : ''}</td>
-      <td style="min-width:160px">${cob}</td>
-      <td>${alvo ? destSelect(alvo) : '<span class="sub">—</span>'}${alvo && uso && alvo.tipo === 'ST' && (!dv || dv === 'revenda') ? '<div class="sub aviso-esc" title="Escriturado como uso e consumo ou ativo, mas no app o item cobrado no ICMS-ST está como revenda">no app está como revenda</div>' : ''}</td></tr>`;
+      <td class="cob">${cob}</td>
+      <td class="difal">${difalCel(r)}</td>
+      <td class="dst">${destEntSelect(r)}${stRev.length ? `<div class="sub aviso-esc" title="O item cobrado no ICMS-ST correspondente ainda está como ${h(L.DESTINACOES[(stRev[0].dest || {}).valor] || 'revenda (automático)')} na revisão. Gravar a destinação nele faz a revisão pedir o DIFAL no lugar do ICMS-ST.">na revisão do ST está como revenda</div><button class="btn sm ghost" type="button" data-act="ent-gravar" data-id="${h(r.id)}">Gravar no item cobrado</button>` : ''}</td></tr>`;
   }
 
   function notaEntHTML(N, l, fsPorItem) {
@@ -1360,7 +1418,7 @@
     return `<tr class="grp ent-grp">
       <td class="ck">${ckGrupo('ent', N.id, l.map(r => r.id), `Selecionar os itens da NF ${N.nf}`)}</td>
       <td colspan="7"><div class="ent-nf"><b>NF ${h(N.nf)}</b>${N.serie ? `<span class="sub">série ${h(N.serie)}</span>` : ''}<span class="small strong">${h(N.fornecedor || 'Fornecedor sem nome')}</span><span class="sub">${h([U.fmtCNPJ(N.cnpj), N.uf].filter(Boolean).join(' · '))}</span>${N.interestadual ? '<span class="pill atencao">outro estado</span>' : ''}<span class="sub">emissão ${h(U.brDate(N.emissao) || '—')}${N.entrada ? ' · entrada ' + h(U.brDate(N.entrada)) : ''}</span><span class="small">${U.brl(N.valor)}</span>${cfops.length ? `<span class="sub">CFOP ${h(cfops.join(' / '))}</span>` : ''}${l.length < N.itens.length ? `<span class="sub">${l.length} de ${N.itens.length} itens no filtro</span>` : ''}${!App.ui.empresa && (App.model.companies.size > 1 || !c) ? `<span class="sub">${h(c ? nomeCurto(c) : 'sem empresa vinculada')}</span>` : ''}</div>
-        <div class="ent-cob">${cob}${N.nfKeys.length ? `<button class="btn sm ghost" type="button" data-act="open-nf" data-nf="${h(N.nfKeys[0])}">${ic('file')} Abrir a NF cobrada</button>` : ''}</div></td></tr>
+        <div class="ent-cob">${cob}${N.nDifal ? `<span class="nowrap"><span class="pill moderada">DIFAL calculado</span> <b class="small">${U.brl(N.difal)}</b> <span class="sub">${N.nDifal} item(ns)${N.difalCobrado ? ` · a SEFAZ cobrou ${U.brl(N.difalCobrado)} de DIFAL na NF (${N.difalCobrado > N.difal ? `${U.brl(N.difalCobrado - N.difal)} acima` : N.difalCobrado < N.difal ? `${U.brl(N.difal - N.difalCobrado)} abaixo` : 'igual'})` : ''}</span></span>` : ''}${N.nfKeys.length ? `<button class="btn sm ghost" type="button" data-act="open-nf" data-nf="${h(N.nfKeys[0])}">${ic('file')} Abrir a NF cobrada</button>` : ''}</div></td></tr>
       ${l.map(r => itemEntHTML(r, fsPorItem)).join('')}`;
   }
 
@@ -1388,19 +1446,21 @@
     App.filtro.ent = rows.map(r => r.id);
     App.grp.ent = new Map(slice.map(([N, l]) => [N.id, l.map(r => r.id)]));
     const fsPorItem = U.groupBy(App.model.findings.filter(x => x.itemId && !['descartado', 'indeferido'].includes(x.status)), x => x.itemId);
-    const usoInter = rows.filter(r => USO.includes(r.classe) && r.inter);
+    const usoInter = rows.filter(r => USO.includes(r.classeEf || r.classe) && r.inter);
+    const comD = rows.filter(r => r.difal), S = E.settingsOf(App.state);
     const nSel = [...App.selEnt].filter(id => X.porId.has(id)).length;
     const allSel = App.pag.ent.length && App.pag.ent.every(id => App.selEnt.has(id));
     const semNota = X.semNota.filter(c => (!App.ui.empresa || c.companyId === App.ui.empresa) && (!App.ui.ref || c.referencia === App.ui.ref));
     const semVinc = base.filter(N => !N.companyId).length;
     box.innerHTML = `
-      <div class="toolbar" style="padding-top:0"><div class="chips" role="group" aria-label="Classificação pelo CFOP">${FILTROS_ENT.map(([k, n]) => `<button type="button" class="chip ${f.classe === k ? 'on' : ''}" aria-pressed="${f.classe === k}" data-act="ent-classe" data-v="${k}">${n} (${todos.filter(r => passaClasse(r, k)).length})</button>`).join('')}</div></div>
+      <div class="toolbar" style="padding-top:0"><div class="chips" role="group" aria-label="Classificação (a destinação marcada; sem ela, o CFOP)">${FILTROS_ENT.map(([k, n]) => `<button type="button" class="chip ${f.classe === k ? 'on' : ''}" aria-pressed="${f.classe === k}" data-act="ent-classe" data-v="${k}">${n} (${todos.filter(r => passaClasse(r, k)).length})</button>`).join('')}</div></div>
       ${semVinc ? `<div class="card-pad" style="padding-top:0"><div class="callout warn">${semVinc} nota(s) de entrada sem empresa vinculada: sem a empresa, não dá para cruzar com as cobranças da SEFAZ. Importe o cartão CNPJ ou ajuste o vínculo em Importar (ícone de lápis).</div></div>` : ''}
       <div class="sumline"><b>${grupos.length} nota(s) · ${rows.length} item(ns)</b><span class="muted small">· ${U.brl(U.sum(rows, r => r.valor))} · uso e consumo ou ativo de outro estado: ${usoInter.length} item(ns), ${U.brl(U.sum(usoInter, r => r.valor))} · ${rows.filter(r => r.sefaz.length).length} com cobrança da SEFAZ localizada</span>
+        ${comD.length ? `<span class="small" title="Uso e consumo, ativo ou brinde vindo de outro estado (pela destinação marcada ou, sem ela, pelo CFOP). Cálculo: ${S.difalMetodo === 'simples' ? 'diferença simples de alíquotas' : 'base dupla, “por dentro”'}, alíquota interna de ${pc(S.aliqInterna)} quando a memória da SEFAZ não traz outra (Tabelas e regras).">· <b>DIFAL calculado: ${U.brl(U.sum(comD, r => r.difal.devido))}</b> em ${comD.length} item(ns)</span>` : ''}
         <div class="sp">${rows.length ? `<button class="btn sm ghost" type="button" data-act="sel-todos" data-t="ent" title="Seleciona todos os itens deste filtro, em todas as páginas">${ic('check')} Selecionar os ${rows.length}</button>` : ''}<button class="btn sm" type="button" data-act="export-entradas" title="Planilha com os itens desta lista">${ic('download')} Excel</button></div></div>
       ${bulkEnt(nSel)}
       <div class="table-wrap"><table class="data ent">
-        <thead><tr>${ckTodos('ent', allSel)}<th>Item escriturado</th><th>NCM</th><th>CFOP</th><th>Classificação</th><th class="num">Valor</th><th>Cobrança da SEFAZ</th><th title="Destinação do produto no app (vale para o item cobrado pela SEFAZ)">Destinação</th></tr></thead>
+        <thead><tr>${ckTodos('ent', allSel)}<th>Item escriturado</th><th>CFOP</th><th>Classificação</th><th class="num">Valor</th><th>Cobrança da SEFAZ</th><th class="num" title="Diferencial de alíquotas do uso e consumo, ativo ou brinde vindo de outro estado. Passe o mouse no valor para ver a conta.">DIFAL</th><th title="Destinação do produto: vale para o item escriturado e para o item cobrado pela SEFAZ que corresponde a ele. Automático segue o CFOP.">Destinação</th></tr></thead>
         <tbody>${slice.length ? slice.map(([N, l]) => notaEntHTML(N, l, fsPorItem)).join('') : '<tr class="empty-row"><td colspan="8">Nenhum item no filtro.</td></tr>'}</tbody>
       </table></div>
       ${pages > 1 ? `<div class="pager">Página ${f.page} de ${pages}<button class="btn sm" type="button" data-act="page" data-t="ent" data-p="${f.page - 1}" ${f.page <= 1 ? 'disabled' : ''}>Anterior</button><button class="btn sm" type="button" data-act="page" data-t="ent" data-p="${f.page + 1}" ${f.page >= pages ? 'disabled' : ''}>Próxima</button></div>` : ''}
@@ -1767,7 +1827,7 @@
     const Ns = X.porNfKey.get(key) || [];
     const coberta = chs.some(ch => X.cobertas.has(`${ch.companyId}|${ch.referencia}`));
     const secEsc = Ns.length ? `<div class="sec card card-pad"><h4>Escrituração da entrada</h4>
-        ${Ns.map(N => { const usoI = N.itens.filter(r => USO.includes(r.classe)); return `<div class="small">${h(N.formato)} · ref. ${h(U.refLabel(N.ref))} · entrada ${h(U.brDate(N.entrada) || '—')} · ${N.itens.length} item(ns) · ${U.brl(N.valor)} · CFOP ${h(U.uniq(N.itens.map(r => r.cfop).filter(Boolean)).join(' / ') || '—')}${usoI.length ? ` · <b class="cfop-uso">${usoI.length} item(ns) como uso e consumo ou ativo${N.interestadual ? ', vindos de outro estado' : ''}</b>` : ''}</div>`; }).join('')}
+        ${Ns.map(N => { const usoI = N.itens.filter(r => USO.includes(r.classe)); return `<div class="small">${h(N.formato)} · ref. ${h(U.refLabel(N.ref))} · entrada ${h(U.brDate(N.entrada) || '—')} · ${N.itens.length} item(ns) · ${U.brl(N.valor)} · CFOP ${h(U.uniq(N.itens.map(r => r.cfop).filter(Boolean)).join(' / ') || '—')}${usoI.length ? ` · <b class="cfop-uso">${usoI.length} item(ns) como uso e consumo ou ativo${N.interestadual ? ', vindos de outro estado' : ''}</b>` : ''}${N.nDifal ? ` · DIFAL calculado <b>${U.brl(N.difal)}</b> (${N.nDifal} item(ns))` : ''}</div>`; }).join('')}
         <div style="margin-top:8px"><button class="btn sm" type="button" data-act="ent-da-nf" data-nf="${h(key)}">${ic('list')} Ver todos os itens escriturados da NF</button></div></div>`
       : coberta ? `<div class="callout warn">Esta NF não está na escrituração de entradas importada para ${h(U.uniq(chs.map(ch => U.refLabel(ch.referencia))).join(', '))}. Confira se ela foi lançada ou se entrou em outro mês.</div>` : '';
     const escIt = it => escLinha(it, X.porItemSefaz.get(it.id));
@@ -2100,7 +2160,7 @@
           <li>Abra <b>Revisão</b>: filtre, confira cada achado, ajuste a destinação dos produtos e marque o status.</li>
           <li>Em <b>Notas e itens → Memória de cálculo</b>: a memória inteira, linha a linha (ICMS-ST ou Equalização), com as colunas da SEFAZ e, à esquerda, NF, referência, CNPJ e razão social do fornecedor, UF e emissão. Cada coluna tem filtro (texto, ou "&gt;100", "&lt;50" nas de valor) e ordena ao clicar no título; dá para agrupar com subtotais, e o rodapé traz os totais. O botão <b>Excel</b> leva exatamente o que está na grade, com filtro. A razão social vem do XML; sem ele, informe em <i>Tabelas e regras → Fornecedores</i> ou use <b>Buscar razão social</b> (consulta pública pelo CNPJ).</li>
           <li>Em <b>Notas e itens → Itens</b>: veja todos os itens cobrados, filtre os que são para revisão ou os sem apontamento e agrupe por descrição, NCM, CEST, NCM e CEST, GTIN, fornecedor, nota, segmento ou item do Subanexo I, MVA e outros — cada grupo mostra itens, notas e valores e abre a lista de itens. O botão <b>Excel</b> leva a lista (e o agrupamento) para conferir em outros portais, como a Econet.</li>
-          <li>Em <b>Notas e itens → Entradas escrituradas</b>: com a <b>Relação de Produtos por Nota</b> da Domínio ou o <b>SPED Fiscal</b> do mês importados, aparecem <b>todos</b> os itens das notas de entrada — inclusive os que a SEFAZ não cobrou —, com o CFOP lançado, a classificação (uso e consumo, ativo, revenda, bonificação, devolução…), a origem (outro estado ou o próprio) e a cobrança da SEFAZ de cada item. O filtro <b>Uso e consumo ou ativo de outro estado</b> mostra os itens em que cabe o diferencial de alíquotas, sem MVA, e não a ST; quando um desses itens foi cobrado como ST e no app está como revenda, aparece o aviso, e a destinação pode ser gravada para vários itens de uma vez. A escrituração também aparece na lista de notas, na de itens (filtro e agrupamento por CFOP escriturado), na memória de cálculo e na ficha da NF.</li>
+          <li>Em <b>Notas e itens → Entradas escrituradas</b>: com a <b>Relação de Produtos por Nota</b> da Domínio ou o <b>SPED Fiscal</b> do mês importados, aparecem <b>todos</b> os itens das notas de entrada — inclusive os que a SEFAZ não cobrou —, com o CFOP lançado, a classificação (uso e consumo, ativo, revenda, bonificação, devolução…), a origem (outro estado ou o próprio) e a cobrança da SEFAZ de cada item. A <b>destinação</b> de cada item (uso e consumo, ativo, brinde, insumo, revenda) pode ser marcada na coluna Destinação ou, para vários itens de uma vez, selecionando-os — com ou sem cobrança da SEFAZ. Ela fica gravada no produto e vale também para o item cobrado pela SEFAZ que corresponde a ele; em <b>Automático</b>, vale o CFOP escriturado. Para o uso e consumo, o ativo e o brinde vindos de outro estado, o app calcula o <b>DIFAL</b> (filtro <b>Com DIFAL</b>), pelo método escolhido em Tabelas e regras (base dupla "por dentro" ou diferença simples): com o item na memória da SEFAZ, valem os dados da NF-e (custo com IPI e frete, crédito, alíquotas); sem ele, os da escrituração, com o frete, o IPI e as despesas da nota rateados pelo valor contábil, a alíquota interestadual pela UF do fornecedor (4% para importados, pela origem no CST) e a interna de MS. Abate o ICMS-ST retido na nota, zera para a ME isenta (Dec. nº 16.177/2023) e compara com o que a SEFAZ cobrou no item e na NF; passe o mouse no valor para ver a conta. O Excel traz o cálculo item a item e a aba <b>DIFAL por nota</b>. A escrituração também aparece na lista de notas, na de itens (filtro e agrupamento por CFOP escriturado), na memória de cálculo e na ficha da NF.</li>
           <li><b>Seleção de várias notas e itens:</b> marque as caixas (ou "Selecionar os N" para o filtro inteiro, em todas as páginas). Com notas marcadas: situação em lote e "Ver os itens"; com itens marcados: destinação em lote e "Mostrar só os selecionados".</li>
           <li><b>Busca com vários valores:</b> nas barras de busca, tecle <b>Enter</b> depois de cada valor, separe com <b>;</b> ou vírgula, ou <b>cole uma lista</b> (por exemplo, números de NF copiados de uma coluna do Excel). Cada valor vira uma etiqueta e aparece o que tiver qualquer um deles. Nos filtros das colunas da memória de cálculo, separe os valores com ";".</li>
           <li>Gere o <b>Excel</b> (com base legal e fundamentação), o <b>requerimento</b> (Word/PDF) e a <b>lista para o e-Fazenda</b>.</li>
@@ -2309,7 +2369,22 @@
     'aplicar-sit': () => marcarSituacao(App.sitLote || ''),
     'aplicar-dest': el => {
       const t = el.dataset.t;
-      const itens = t === 'ent' ? itensSefazSel() : [...App.selItens].map(id => App.model.itemsById.get(id)).filter(Boolean);
+      if (t === 'ent') {
+        // itens escriturados selecionados, com ou sem cobrança da SEFAZ: grava no produto e nos itens cobrados que correspondem a ele
+        const X = cruzEnt();
+        const sel = [...App.selEnt].map(id => X.porId.get(id)).filter(Boolean);
+        const ok = sel.filter(r => r.nota.companyId), fora = sel.length - ok.length;
+        if (!ok.length) return toast(sel.length ? 'As notas selecionadas não têm empresa vinculada: vincule a empresa em Importar (ícone de lápis) para gravar a destinação.' : 'Selecione os itens.', 'err', 6000);
+        const v = App.destLote || '';
+        const nome = v ? L.DESTINACOES[v] : 'Automático (pelo CFOP)';
+        const nProd = new Set(ok.map(r => `${r.nota.companyId}|${r.gtin || U.normKey(r.nome).slice(0, 50)}`)).size;
+        const nCob = U.uniq(ok.flatMap(r => r.sefaz)).length;
+        if (!confirm(`Gravar a destinação "${nome}" em ${ok.length} item(ns) escriturado(s) (${nProd} produto(s))${nCob ? ` e em ${nCob} item(ns) cobrado(s) pela SEFAZ que correspondem a eles` : ''}? Vale para o produto em todas as notas da empresa.`)) return;
+        gravarDestEnt(ok, v);
+        const novos = aposDestEnt(ok.map(r => r.id));
+        return toast(`Destinação "${nome}" gravada em ${nProd} produto(s).${difalTxt(novos)}${fora ? ` ${fora} item(ns) de nota sem empresa vinculada ficaram de fora.` : ''}`, 'ok', 7000);
+      }
+      const itens = [...App.selItens].map(id => App.model.itemsById.get(id)).filter(Boolean);
       if (!itens.length) return;
       const v = App.destLote || '';
       const nome = v ? L.DESTINACOES[v] : 'Automático';
@@ -2345,6 +2420,13 @@
       toast(`${its.length} item(ns) cobrado(s) pela SEFAZ correspondem aos selecionados.${fora.length ? ' Há cobranças de outra referência: o topo passou para todas as referências.' : ''}`, 'ok', 6000);
     },
     'ent-classe': el => { App.ui.ent.classe = el.dataset.v; App.ui.ent.page = 1; savePrefs(); renderEntradasResults(); },
+    'ent-gravar': el => {
+      const r = cruzEnt().porId.get(el.dataset.id);
+      if (!r || !r.dest || !r.dest.valor || !r.nota.companyId) return;
+      gravarDestEnt([r], r.dest.valor);
+      aposDestEnt([r.id]);
+      toast(`Destinação "${L.DESTINACOES[r.dest.valor]}" gravada no produto e no item cobrado: a revisão passa a pedir o DIFAL no lugar do ICMS-ST.`, 'ok', 6000);
+    },
     'ent-da-nf': el => {
       const N = (cruzEnt().porNfKey.get(el.dataset.nf) || [])[0];
       if (!N) return;
@@ -2358,7 +2440,7 @@
     'export-entradas': () => {
       try {
         const r = R.exportarEntradas(App.model, entRows(), App.ui.ref);
-        toast(`Planilha gerada: ${r.itens} item(ns) de ${r.notas} nota(s) de entrada.`, 'ok');
+        toast(`Planilha gerada: ${r.itens} item(ns) de ${r.notas} nota(s) de entrada${r.difal ? `, com DIFAL calculado de ${U.brl(r.difal)} (aba "DIFAL por nota")` : ''}.`, 'ok', 6000);
       } catch (e) { console.error(e); toast('Não foi possível gerar a planilha: ' + h(e.message), 'err'); }
     },
     'clear-sel': () => { App.sel.clear(); renderRevResults(); },
@@ -2592,6 +2674,7 @@
     if (t.matches('[data-f]')) return setFilter(t);
     if (t.matches('[data-dec]')) return saveDecision(t);
     if (t.matches('[data-dest]')) return setDestinacao(t);
+    if (t.matches('[data-dest-ent]')) return setDestEnt(t);
     if (t.matches('[data-nfflag]')) return setNfFlag(t);
     if (t.matches('[data-comp]')) return setCompanyField(t);
     if (t.matches('[data-set]')) return setSetting(t);

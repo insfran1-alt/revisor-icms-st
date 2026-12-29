@@ -177,14 +177,17 @@
     return { status: 'verificar' };
   }
 
-  function estimarDifal(it, aIntra, metodo) {
-    const v = it.custoFinal || it.base || 0;
+  /** Diferencial de alíquotas do bem de uso e consumo, ativo ou brinde, com a memória do cálculo:
+   *  base dupla "por dentro" (LC nº 87/1996, art. 13, § 1º, I) ou diferença simples de alíquotas. */
+  function calcDifal(it, aIntra, metodo) {
+    const v = U.round2(it.custoFinal || it.base || 0);
     const aInter = it.aliqInter || 7;
-    if (metodo === 'simples') return U.round2(v * (aIntra - aInter) / 100);
-    const icmsOrig = it.credito > 0 ? it.credito : U.round2((it.bcProprio || v) * aInter / 100);
+    if (metodo === 'simples') return { valor: v, aliqInter: aInter, aliqIntra: aIntra, icmsOrigem: U.round2(v * aInter / 100), base: v, difal: Math.max(0, U.round2(v * (aIntra - aInter) / 100)), metodo: 'simples' };
+    const icmsOrig = it.credito > 0 ? U.round2(it.credito) : U.round2((it.bcProprio || v) * aInter / 100);
     const bc = (v - icmsOrig) / (1 - aIntra / 100);
-    return Math.max(0, U.round2(bc * aIntra / 100 - icmsOrig));
+    return { valor: v, aliqInter: aInter, aliqIntra: aIntra, icmsOrigem: icmsOrig, base: U.round2(bc), difal: Math.max(0, U.round2(bc * aIntra / 100 - icmsOrig)), metodo: 'por_dentro' };
   }
+  const estimarDifal = (it, aIntra, metodo) => calcDifal(it, aIntra, metodo).difal;
 
   function nfTxt(ch) {
     const parts = [`NF-e nº ${ch.numero}`];
@@ -855,5 +858,5 @@
     return (ya * 12 + ma) - (yb * 12 + mb);
   }
 
-  global.RST_ENGINE = { build, DEFAULT_SETTINGS, DEFAULT_KEYWORDS, catKeys, meStatus, ncmCompat, matchSTEQ, settingsOf, mergeLines };
+  global.RST_ENGINE = { build, DEFAULT_SETTINGS, DEFAULT_KEYWORDS, catKeys, meStatus, ncmCompat, matchSTEQ, settingsOf, mergeLines, calcDifal, estimarDifal };
 })(window);

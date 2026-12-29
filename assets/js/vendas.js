@@ -400,6 +400,71 @@
     return 'outra';
   }
 
+  /** Destinação que gera DIFAL na entrada interestadual; destinação que o CFOP escriturado indica; classificação de cada destinação marcada. */
+  const DEST_DIFAL = ['uso_consumo', 'ativo', 'degustacao'];
+  const DEST_DO_CFOP = { uso: 'uso_consumo', uso_st: 'uso_consumo', ativo: 'ativo', revenda: 'revenda', revenda_st: 'revenda' };
+  const CLASSE_DA_DEST = { uso_consumo: 'uso', ativo: 'ativo', degustacao: 'bonif', revenda: 'revenda', insumo: 'revenda' };
+  const classeBase = c => (c === 'uso_st' ? 'uso' : c === 'revenda_st' ? 'revenda' : c);
+  const CSOSN = /^(101|102|103|201|202|203|300|400|500|900)$/;
+  /** Origem da mercadoria (1º dígito) no CST com origem (3 dígitos) ou no CSOSN com origem (4 dígitos); '' se o código não a traz. */
+  function origemDoCst(cst) {
+    const d = U.digits(cst);
+    if (d.length === 4 && CSOSN.test(d.slice(1))) return d[0];
+    if (d.length === 3 && !CSOSN.test(d) && /^[0-8](00|10|20|30|40|41|50|51|60|70|90)$/.test(d)) return d[0];
+    return '';
+  }
+
+  /** Destinação do item escriturado: a marcada no produto (pelo GTIN ou pela descrição) prevalece, inclusive a marcada no item
+   *  cobrado pela SEFAZ que corresponde a ele; sem marcação, a que o CFOP escriturado indica. */
+  function destEscriturada(E, catalog, cid, r) {
+    for (const k of E.catKeys(cid || '?', { gtin: r.gtin, descricao: r.nome })) {
+      const e = catalog[k];
+      if (e && e.destinacao) return { valor: e.destinacao, origem: 'usuario', chave: k };
+    }
+    const s = r.sefaz.find(x => x.dest && x.dest.origem === 'usuario' && x.dest.valor);
+    if (s) return { valor: s.dest.valor, origem: 'usuario', chave: s.dest.chave || '', viaSefaz: true };
+    const v = DEST_DO_CFOP[r.classe] || '';
+    return { valor: v, origem: v ? 'cfop' : '', chave: '' };
+  }
+
+  /** DIFAL do item de uso e consumo, ativo ou brinde vindo de outro estado. Com o item localizado na memória da SEFAZ, valem os dados
+   *  dela (vêm da NF-e: custo com IPI e frete, crédito, alíquotas); sem ele, os da escrituração, com o frete, o IPI e as despesas
+   *  rateados pelo valor contábil da nota. */
+  function difalDoItem(E, S, r, N, comp) {
+    const st = r.sefaz.find(s => s.tipo === 'ST' && (s.custoFinal || 0) > 0);
+    const eq = r.sefaz.find(s => s.tipo === 'EQ' && (s.base || 0) > 0);
+    const orig = origemDoCst(r.cst), porUF = U.aliqInterestadualParaMS(N.uf);
+    let aInter, aInterFonte;
+    if (['1', '2', '3', '8'].includes(orig)) { aInter = 4; aInterFonte = `mercadoria importada (origem ${orig} no CST; Res. SF nº 13/2012)`; }
+    else if (porUF) { aInter = porUF; aInterFonte = `${N.uf} para MS (Res. SF nº 22/1989)`; }
+    else { aInter = 7; aInterFonte = 'UF do fornecedor não informada: considerada 7%'; }
+    let ent, aIntra = S.aliqInterna, fonte;
+    if (st) {
+      ent = { custoFinal: st.custoFinal, aliqInter: st.aliqInter || aInter, credito: st.credito, bcProprio: st.bcProprio };
+      if (st.aliqInter) aInterFonte = st.aliqInterFonte || aInterFonte;
+      aIntra = st.aliqIntra || S.aliqInterna;
+      fonte = 'memória do ICMS-ST (dados da NF-e)';
+    } else if (eq) {
+      const ai = +eq.percentual > 0 ? U.snapAliqInter(S.aliqInterna - eq.percentual) : 0;
+      if ([4, 7, 12].includes(ai)) { aInter = ai; aInterFonte = `percentual da Equalização (${U.fmt(+eq.percentual, 2)}%)`; }
+      ent = { custoFinal: eq.base, aliqInter: aInter };
+      fonte = 'memória da Equalização (dados da NF-e)';
+    } else {
+      ent = { custoFinal: U.round2(r.valor - r.desconto + r.acessorios), aliqInter: aInter };
+      fonte = r.acessorios ? 'escrituração, com frete, IPI e despesas rateados pelo valor contábil da NF' : 'escrituração';
+    }
+    const D = E.calcDifal(ent, aIntra, S.difalMetodo);
+    const me = comp ? E.meStatus(comp, N.ref, N.emissao) : { status: 'nao' };
+    const isento = me.status === 'isenta' || me.status === 'mei';
+    const retido = U.round2(r.icmsST || 0);
+    const devido = isento ? 0 : Math.max(0, U.round2(D.difal - retido));
+    const cobrado = r.sefaz.length ? U.round2(U.sum(r.sefaz, s => s.icms || 0)) : null;
+    return Object.assign(D, {
+      aliqInterFonte: aInterFonte, fonte, isento, motivoIsencao: isento ? (me.status === 'mei' ? 'MEI' : `ME isenta (Dec. nº 16.177/2023)${me.motivo ? ': ' + me.motivo : ''}`) : '',
+      retido, devido, cobrado, dif: cobrado === null ? null : U.round2(cobrado - devido)
+    });
+  }
+
   /** Pareia os itens escriturados de uma NF com os itens de uma memória da SEFAZ da mesma NF, pelo valor do item, NCM e descrição. */
   function parearItens(rows, itensSefaz) {
     const pares = [];
@@ -425,6 +490,7 @@
   /** Todos os itens das notas de entrada escrituradas (Domínio ou SPED), de todas as empresas, com a cobrança da SEFAZ de cada um,
    *  inclusive os que a SEFAZ não cobrou. Vale o documento mais recente de cada empresa e referência. */
   function itensEntradas(state, model) {
+    const E = global.RST_ENGINE, S = E.settingsOf(state), catalog = state.catalog || {};
     const porRef = {};
     (state.docs || []).filter(d => d.kind === 'entradas' && d.data && Array.isArray(d.data.notas))
       .sort((a, b) => String(b.importedAt).localeCompare(String(a.importedAt)))
@@ -463,6 +529,21 @@
           N.itens.push(row); linhas.push(row);
         });
         cobs.forEach(c => parearItens(N.itens, c.itens || []).forEach(p => { p.r.sefaz.push(p.s); porItemSefaz.set(p.s.id, p.r); }));
+        // frete, seguro, IPI e despesas da nota (valor contábil − itens − ICMS-ST), rateados pelo valor líquido de cada item
+        const somaLiq = U.round2(U.sum(N.itens, r => r.valor - r.desconto));
+        const extra = U.round2((N.valor || 0) - somaLiq - U.sum(N.itens, r => r.icmsST));
+        const fator = somaLiq > 0 && extra > 0.05 && extra <= somaLiq * 0.5 ? extra / somaLiq : 0;
+        N.difal = 0; N.nDifal = 0;
+        N.itens.forEach(r => {
+          r.acessorios = fator ? U.round2((r.valor - r.desconto) * fator) : 0;
+          r.dest = destEscriturada(E, catalog, cid, r);
+          const cd = CLASSE_DA_DEST[r.dest.valor];
+          r.classeEf = r.dest.origem === 'usuario' && cd ? (classeBase(r.classe) === cd ? r.classe : cd) : r.classe;
+          r.difal = r.inter && DEST_DIFAL.includes(r.dest.valor) ? difalDoItem(E, S, r, N, comp) : null;
+          if (r.difal) { N.difal = U.round2(N.difal + r.difal.devido); N.nDifal++; }
+        });
+        // DIFAL que a SEFAZ cobrou na NF (prévia do DIFAL), para comparar com o calculado
+        N.difalCobrado = U.round2(U.sum(cobs.filter(c => c.tipo === 'DIFAL'), c => +c.valorICMS || 0));
         N.nfKeys.forEach(k => { const l = porNfKey.get(k); if (l) l.push(N); else porNfKey.set(k, [N]); });
         notas.push(N);
       });
@@ -903,5 +984,5 @@
     return { produtos: prods.length, linhas: linhas.length };
   }
 
-  global.RST_VENDAS = { lerPlanilhaMakro, lerRegSaidas, lerControleSimples, lerEFD, ehEFD, infoDoNome, analisar, exportar, aliquotaAnexoI, rbt12Sugerida, receitasPorMes, SIT, FORTES, AJUSTES, ANEXO_I, itensEntradas, classeCfop, CLASSES_ENT };
+  global.RST_VENDAS = { lerPlanilhaMakro, lerRegSaidas, lerControleSimples, lerEFD, ehEFD, infoDoNome, analisar, exportar, aliquotaAnexoI, rbt12Sugerida, receitasPorMes, SIT, FORTES, AJUSTES, ANEXO_I, itensEntradas, classeCfop, CLASSES_ENT, DEST_DIFAL };
 })(window);
