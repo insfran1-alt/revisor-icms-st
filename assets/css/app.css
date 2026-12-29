@@ -375,6 +375,44 @@ table.data .fund { min-width: 260px; max-width: 420px; color: var(--text-2); fon
   .g3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .hero { grid-template-columns: 1fr; }
 }
+/* ---------- Busca com vários valores (etiquetas) ---------- */
+.toolbar .search.ms > svg { top: 18px; }
+.ms-box {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 35px; padding: 3px 8px 3px 32px;
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); cursor: text;
+}
+.ms-box:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ms-chips { display: contents; }
+.toolbar .search.ms input { flex: 1 1 140px; width: auto; min-width: 120px; min-height: 27px; padding: 2px 4px; border: 0; background: transparent; }
+.toolbar .search.ms input:focus-visible { outline: none; }
+.ms-chip {
+  display: inline-flex; align-items: center; gap: 2px; max-width: 260px; overflow: hidden; white-space: nowrap; padding: 2px 2px 2px 8px;
+  border-radius: 999px; background: var(--accent-soft); color: var(--accent-strong); font-size: 12px; font-weight: 600;
+}
+.ms-chip button { display: inline-grid; place-items: center; flex: none; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 999px; background: transparent; color: inherit; cursor: pointer; }
+.ms-chip button:hover { background: var(--surface-3); }
+.ms-chip button:focus-visible, .ms-limpar:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.toolbar .search.ms .ms-chip svg { position: static; transform: none; width: 12px; height: 12px; color: inherit; }
+.ms-limpar { border: 0; background: transparent; color: var(--accent); font-size: 12px; cursor: pointer; padding: 2px 4px; text-decoration: underline; }
+
+/* ---------- Seleção de várias notas e itens ---------- */
+table.data th.ck, table.data td.ck { width: 34px; padding: 0; text-align: center; }
+table.data th.ck { vertical-align: middle; }
+table.data th.ck label, table.data td.ck label { display: flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 8px; cursor: pointer; }
+table.data th.ck input, table.data td.ck input { width: 16px; height: 16px; margin: 0; cursor: pointer; accent-color: var(--accent); }
+table.data tr.sub-row td.ck { padding-left: 0; }
+table.data tr.sub-row td.ck + td { padding-left: 40px; }
+.bulk select { min-height: 30px; padding: 4px 26px 4px 8px; font-size: 12.5px; }
+
+/* ---------- Entradas escrituradas ---------- */
+table.data.ent tr.ent-grp td { background: var(--surface-2); border-top: 2px solid var(--border-strong); }
+.ent-nf { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.ent-cob { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 6px; }
+table.data.ent select { max-width: 170px; }
+table.data.ent .desc { min-width: 200px; }
+.cfop-uso { color: var(--moderada); }
+.aviso-esc { color: var(--forte); font-weight: 600; }
+
 @media (max-width: 860px) {
   .app { grid-template-columns: 1fr; }
   .sidebar { position: sticky; top: 0; height: auto; z-index: 40; flex-direction: row; align-items: center; padding: 8px 10px; gap: 10px; border-right: 0; border-bottom: 1px solid var(--border); overflow-x: auto; }
