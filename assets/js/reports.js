@@ -483,7 +483,8 @@
         'Item do Subanexo I': o.slice(0, 3).map(e => `${e.item} (CEST ${U.fmtCEST(e.cest)})`).join('; '),
         'Alíq. interestadual (%)': st ? (it.aliqInter || '') : '', 'Crédito admitido': st ? (it.credito || 0) : '', 'Percentual EQ (%)': st ? '' : (it.percentual || 0),
         'ICMS cobrado': it.icms || 0, 'ICMS recalculado': it.icmsCalc !== null && it.icmsCalc !== undefined ? it.icmsCalc : '', 'A revisar': r.rev || 0,
-        'Situação na revisão': r.forca ? L.FORCAS[r.forca].nome : 'Sem apontamento', 'Achados': U.uniq(r.fs.map(x => L.REGRAS[x.ruleId].nome)).join('; ')
+        'Situação na revisão': r.forca ? L.FORCAS[r.forca].nome : 'Sem apontamento', 'Achados': U.uniq(r.fs.map(x => L.REGRAS[x.ruleId].nome)).join('; '),
+        'CFOP escriturado': r.esc ? r.esc.cfop : '', 'Classificação na escrituração': r.esc ? ((global.RST_VENDAS.CLASSES_ENT[r.esc.classe] || {}).nome || '') : ''
       };
     });
     const wb = X.utils.book_new();
@@ -499,11 +500,43 @@
       X.utils.book_append_sheet(wb, wg, ('Por ' + agrupado.nome).replace(/[:\\/?*[\]]/g, ' ').slice(0, 31));
     }
     const wi = X.utils.json_to_sheet(linhas.length ? linhas : [{ 'Aviso': 'Nenhum item no filtro.' }]);
-    wi['!cols'] = [26, 9, 16, 9, 10, 19, 5, 52, 11, 11, 15, 6, 6, 13, 9, 9, 9, 9, 13, 10, 10, 15, 24, 9, 11, 10, 12, 12, 12, 18, 50].map(w => ({ wch: w }));
+    wi['!cols'] = [26, 9, 16, 9, 10, 19, 5, 52, 11, 11, 15, 6, 6, 13, 9, 9, 9, 9, 13, 10, 10, 15, 24, 9, 11, 10, 12, 12, 12, 18, 50, 10, 30].map(w => ({ wch: w }));
     setMoneyFormat(wi, [13, 14, 15, 16, 17, 18, 24, 26, 27, 28]);
     X.utils.book_append_sheet(wb, wi, 'Itens');
     X.writeFile(wb, `itens${agrupado ? '-por-' + U.slug(agrupado.nome) : ''}${referencia ? '-' + referencia : ''}-${U.today()}.xlsx`);
     return { itens: linhas.length, grupos: agrupado ? agrupado.grupos.length : 0 };
+  }
+
+  /* ---------------- Entradas escrituradas (Domínio ou SPED), item a item, com a cobrança da SEFAZ de cada um ---------------- */
+  function exportarEntradas(model, rows, referencia) {
+    const X = global.XLSX, L = global.RST_LEGAL, CL = global.RST_VENDAS.CLASSES_ENT;
+    const tipoNome = t => ({ ST: 'ICMS-ST', EQ: 'Equalização', DIFAL: 'DIFAL' }[t] || t);
+    const fsPorItem = U.groupBy(model.findings.filter(f => f.itemId && !['descartado', 'indeferido'].includes(f.status)), f => f.itemId);
+    const linhas = rows.map(r => {
+      const N = r.nota, c = model.companies.get(N.companyId), s = r.sefaz;
+      const d = s.find(x => x.dest && x.dest.valor);
+      const fs = s.flatMap(x => fsPorItem[x.id] || []);
+      return {
+        'Empresa': nomeEmpresa(c), 'Escrituração': `${N.formato} ${U.refLabel(N.ref)}`, 'NF': +N.nf || N.nf, 'Série': N.serie, 'Modelo': N.mod,
+        'Emissão': U.brDate(N.emissao), 'Entrada': U.brDate(N.entrada), 'Fornecedor': N.fornecedor, 'CNPJ do fornecedor': U.fmtCNPJ(N.cnpj), 'UF': N.uf,
+        'Origem': r.inter ? 'Outro estado' : 'Próprio estado', 'Item': r.item, 'Código': r.cod, 'Produto': r.nome, 'NCM': U.fmtNCM(r.ncm), 'CST/CSOSN': r.cst,
+        'CFOP escriturado': r.cfop, 'Classificação pelo CFOP': (CL[r.classe] || {}).nome || '', 'CFOP x UF': r.cfopIncoerente ? 'CFOP não confere com a UF do fornecedor' : '',
+        'Quantidade': r.qtd, 'Valor (R$)': r.valor, 'Desconto (R$)': r.desconto, 'ICMS-ST na escrituração (R$)': r.icmsST,
+        'Cobrança da SEFAZ na NF': U.uniq(N.cobrancas.map(ch => `${tipoNome(ch.tipo)} ${U.refLabel(ch.referencia)}`)).join('; ') || 'Sem cobrança',
+        'Tributo cobrado no item': U.uniq(s.map(x => tipoNome(x.tipo))).join(' e '), 'ICMS cobrado no item (R$)': s.length ? U.round2(U.sum(s, x => x.icms)) : '',
+        'Descrição na memória da SEFAZ': U.uniq(s.map(x => x.descricao)).join(' | '),
+        'Destinação no app': d ? L.DESTINACOES[d.dest.valor] + (d.dest.origem === 'usuario' ? '' : ' (sugestão)') : '',
+        'Achados': U.uniq(fs.map(f => L.REGRAS[f.ruleId].nome)).join('; ')
+      };
+    });
+    const ws = X.utils.json_to_sheet(linhas.length ? linhas : [{ 'Aviso': 'Nenhum item no filtro.' }]);
+    ws['!cols'] = [26, 16, 9, 6, 7, 10, 10, 34, 19, 5, 13, 5, 12, 44, 11, 9, 9, 28, 22, 10, 12, 11, 12, 22, 14, 12, 44, 20, 40].map(w => ({ wch: w }));
+    setMoneyFormat(ws, [20, 21, 22, 25]);
+    if (linhas.length) ws['!autofilter'] = { ref: X.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: linhas.length, c: Object.keys(linhas[0]).length - 1 } }) };
+    const wb = X.utils.book_new();
+    X.utils.book_append_sheet(wb, ws, 'Entradas escrituradas');
+    X.writeFile(wb, `entradas-escrituradas${referencia ? '-' + referencia : ''}-${U.today()}.xlsx`);
+    return { itens: linhas.length, notas: U.uniq(rows.map(r => r.nota.id)).length };
   }
 
   /* ---------------- Memória de cálculo (grade) — as colunas e linhas que estão na tela, com autofiltro ---------------- */
@@ -535,5 +568,5 @@
     return { linhas: aoa.length - 1 };
   }
 
-  global.RST_REPORTS = { consolidar, exportarExcel, requerimentoHTML, baixarWord, imprimirHTML, listaEFazenda, pedidoEFazenda, exportarPedidoEFazenda, LIM_DESC, LIM_JUST, exportarProdutosST, produtosSOSReforma, exportarSOSReforma, exportarItens, exportarMemoria, wrapDoc, CSS_DOC };
+  global.RST_REPORTS = { consolidar, exportarExcel, requerimentoHTML, baixarWord, imprimirHTML, listaEFazenda, pedidoEFazenda, exportarPedidoEFazenda, LIM_DESC, LIM_JUST, exportarProdutosST, produtosSOSReforma, exportarSOSReforma, exportarItens, exportarEntradas, exportarMemoria, wrapDoc, CSS_DOC };
 })(window);

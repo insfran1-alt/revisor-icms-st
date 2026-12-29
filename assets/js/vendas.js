@@ -370,6 +370,113 @@
   }
 
   /* ============================================================
+   * Entradas escrituradas, item a item, cruzadas com as cobranças da SEFAZ
+   * ============================================================ */
+  /** Natureza da entrada pelo CFOP escriturado. */
+  const CLASSES_ENT = {
+    uso: { nome: 'Uso e consumo', cls: 'moderada' },
+    uso_st: { nome: 'Uso e consumo (mercadoria com ST)', cls: 'moderada' },
+    ativo: { nome: 'Ativo imobilizado', cls: 'moderada' },
+    revenda: { nome: 'Revenda ou industrialização', cls: 'neutro' },
+    revenda_st: { nome: 'Revenda com ST', cls: 'neutro' },
+    bonif: { nome: 'Bonificação, brinde ou amostra', cls: 'atencao' },
+    devolucao: { nome: 'Devolução', cls: 'neutro' },
+    servico: { nome: 'Frete, energia ou comunicação', cls: 'neutro' },
+    outra: { nome: 'Outra entrada', cls: 'neutro' },
+    sem: { nome: 'Sem CFOP', cls: 'neutro' }
+  };
+  function classeCfop(cf) {
+    const d = U.digits(cf);
+    if (d.length !== 4 || !/^[123]/.test(d)) return 'sem';
+    const x = +d.slice(1);
+    if (x === 556 || x === 557 || x === 653) return 'uso';
+    if (x === 407) return 'uso_st';
+    if (x === 551 || x === 552 || x === 406) return 'ativo';
+    if (x === 910 || x === 911) return 'bonif';
+    if ((x >= 201 && x <= 209) || x === 410 || x === 411 || x === 553 || (x >= 660 && x <= 662)) return 'devolucao';
+    if (x === 401 || x === 403 || x === 408 || x === 409) return 'revenda_st';
+    if ((x >= 101 && x <= 122) || (x >= 151 && x <= 154) || x === 651 || x === 652 || x === 658 || x === 659) return 'revenda';
+    if ((x >= 251 && x <= 257) || (x >= 301 && x <= 306) || (x >= 351 && x <= 360)) return 'servico';
+    return 'outra';
+  }
+
+  /** Pareia os itens escriturados de uma NF com os itens de uma memória da SEFAZ da mesma NF, pelo valor do item, NCM e descrição. */
+  function parearItens(rows, itensSefaz) {
+    const pares = [];
+    rows.forEach(r => {
+      const vR = U.round2(r.valor), nR = U.digits(r.ncm);
+      itensSefaz.forEach(s => {
+        const vS = U.round2(s.valorTotal || 0), nS = U.digits(s.ncm);
+        const valorOk = vR > 0 && Math.abs(vS - vR) <= Math.max(0.02, vR * 0.0005);
+        const ncmIgual = nR.length === 8 && nR === nS;
+        // a memória da Equalização pode trazer o NCM cortado
+        const ncmPref = nR.length >= 4 && nS.length >= 4 && (nR.startsWith(nS) || nS.startsWith(nR));
+        const sim = U.similarity(r.nome, s.descricao);
+        if (!valorOk && !(ncmPref && sim >= 0.4)) return;
+        pares.push({ r, s, sc: (valorOk ? 4 : 0) + (ncmIgual ? 2 : ncmPref ? 1 : 0) + sim * 2 });
+      });
+    });
+    pares.sort((a, b) => b.sc - a.sc);
+    const ur = new Set(), us = new Set(), out = [];
+    pares.forEach(p => { if (ur.has(p.r) || us.has(p.s)) return; ur.add(p.r); us.add(p.s); out.push(p); });
+    return out;
+  }
+
+  /** Todos os itens das notas de entrada escrituradas (Domínio ou SPED), de todas as empresas, com a cobrança da SEFAZ de cada um,
+   *  inclusive os que a SEFAZ não cobrou. Vale o documento mais recente de cada empresa e referência. */
+  function itensEntradas(state, model) {
+    const porRef = {};
+    (state.docs || []).filter(d => d.kind === 'entradas' && d.data && Array.isArray(d.data.notas))
+      .sort((a, b) => String(b.importedAt).localeCompare(String(a.importedAt)))
+      .forEach(d => { const k = `${(d.link && d.link.companyId) || '?' + d.id}|${(d.link && d.link.referencia) || d.data.referencia}`; if (!porRef[k]) porRef[k] = d; });
+    const docs = Object.values(porRef);
+    const cobPorNf = new Map();
+    model.charges.forEach(c => { if (!c.companyId) return; const k = `${c.companyId}|${+c.numero}`; const l = cobPorNf.get(k); if (l) l.push(c); else cobPorNf.set(k, [c]); });
+    const notas = [], linhas = [], porItemSefaz = new Map(), porNfKey = new Map();
+    docs.forEach(d => {
+      const cid = (d.link && d.link.companyId) || '';
+      const ref = (d.link && d.link.referencia) || d.data.referencia || '';
+      const comp = cid ? model.companies.get(cid) : null;
+      const ufEmp = String((comp && comp.uf) || d.data.uf || 'MS').toUpperCase();
+      d.data.notas.forEach((n, ni) => {
+        const pt = (d.data.participantes || {})[n.part] || {};
+        const cnpj = U.digits(pt.cnpj), uf = String(pt.uf || '').toUpperCase();
+        const cobs = cid ? (cobPorNf.get(`${cid}|${+n.nf}`) || []).filter(c => !(U.digits(c.cnpjRemetente).length === 14 && cnpj.length === 14) || U.digits(c.cnpjRemetente) === cnpj) : [];
+        const N = {
+          id: `${d.id}#${ni}`, docId: d.id, companyId: cid, ref, formato: d.data.formato === 'dominio-produtos-nota' ? 'Domínio' : 'SPED',
+          nf: String(n.nf), serie: n.serie || '', mod: n.mod || '', chave: n.chave || '', emissao: n.emissao || '', entrada: n.entrada || '', valor: n.valor || 0,
+          cfops: n.cfops || [], fornecedor: pt.nome || '', cnpj, uf, ufEmp, interestadual: uf ? uf !== ufEmp : null,
+          cobrancas: cobs, nfKeys: U.uniq(cobs.map(c => c.nfKey).filter(Boolean)), itens: []
+        };
+        n.itens.forEach((it, ii) => {
+          const pr = (d.data.produtos || {})[it[1]] || {};
+          const cfop = U.digits(it[7]) || (N.cfops.length === 1 ? N.cfops[0] : '');
+          // origem: UF do fornecedor; sem ela, o 1º dígito do CFOP (2 = outro estado, 3 = exterior)
+          const inter = N.interestadual !== null ? N.interestadual : /^[23]/.test(cfop);
+          const row = {
+            id: `${N.id}#${ii}`, nota: N, item: it[0] || ii + 1, cod: String(it[1] || ''), nome: pr.nome || it[2] || String(it[1] || ''),
+            ncm: U.digits(pr.ncm), gtin: U.digits(pr.gtin), cest: U.digits(pr.cest), qtd: +it[3] || 0, valor: +it[4] || 0, desconto: +it[5] || 0,
+            cst: String(it[6] || ''), cfop, classe: classeCfop(cfop), inter, icmsST: +it[8] || 0, sefaz: [],
+            // CFOP estadual (1xxx) com fornecedor de outra UF, ou interestadual (2xxx) com fornecedor do estado
+            cfopIncoerente: !!cfop && N.interestadual !== null && ((N.interestadual && cfop[0] === '1') || (!N.interestadual && cfop[0] === '2'))
+          };
+          N.itens.push(row); linhas.push(row);
+        });
+        cobs.forEach(c => parearItens(N.itens, c.itens || []).forEach(p => { p.r.sefaz.push(p.s); porItemSefaz.set(p.s.id, p.r); }));
+        N.nfKeys.forEach(k => { const l = porNfKey.get(k); if (l) l.push(N); else porNfKey.set(k, [N]); });
+        notas.push(N);
+      });
+    });
+    notas.sort((a, b) => String(a.entrada || a.emissao).localeCompare(String(b.entrada || b.emissao)) || (+a.nf - +b.nf));
+    // cobranças da SEFAZ sem nota escriturada, nas referências cobertas pela escrituração de cada empresa
+    const cobertas = new Set(docs.filter(d => d.link && d.link.companyId).map(d => `${d.link.companyId}|${d.link.referencia || d.data.referencia}`));
+    const escrit = new Set(notas.filter(N => N.companyId).map(N => `${N.companyId}|${+N.nf}`));
+    const semNota = model.charges.filter(c => c.companyId && cobertas.has(`${c.companyId}|${c.referencia}`) && !escrit.has(`${c.companyId}|${+c.numero}`))
+      .sort((a, b) => String(a.referencia).localeCompare(String(b.referencia)) || a.tipo.localeCompare(b.tipo) || (+a.numero - +b.numero));
+    return { docs, notas, linhas, porItemSefaz, porNfKey, semNota, cobertas };
+  }
+
+  /* ============================================================
    * Simples Nacional — Anexo I (comércio)
    * ============================================================ */
   // [limite da faixa, alíquota nominal, parcela a deduzir, % do ICMS na partilha]
@@ -796,5 +903,5 @@
     return { produtos: prods.length, linhas: linhas.length };
   }
 
-  global.RST_VENDAS = { lerPlanilhaMakro, lerRegSaidas, lerControleSimples, lerEFD, ehEFD, infoDoNome, analisar, exportar, aliquotaAnexoI, rbt12Sugerida, receitasPorMes, SIT, FORTES, AJUSTES, ANEXO_I };
+  global.RST_VENDAS = { lerPlanilhaMakro, lerRegSaidas, lerControleSimples, lerEFD, ehEFD, infoDoNome, analisar, exportar, aliquotaAnexoI, rbt12Sugerida, receitasPorMes, SIT, FORTES, AJUSTES, ANEXO_I, itensEntradas, classeCfop, CLASSES_ENT };
 })(window);

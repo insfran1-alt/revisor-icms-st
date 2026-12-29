@@ -53,17 +53,20 @@
   const MAKRO = ['saidas', 'simples', 'entradas'];
   const PAGE = 50;
 
-  const App = { state: null, model: null, ui: null, sel: new Set(), lastImport: null, reqOpts: null };
+  // sel: achados marcados na Revisão; selNotas, selItens e selEnt: notas, itens cobrados e itens escriturados marcados em Notas e itens.
+  // pag, filtro e grp guardam os ids da página, do filtro e de cada grupo da última lista desenhada (para "selecionar todos").
+  const App = { state: null, model: null, ui: null, sel: new Set(), selNotas: new Set(), selItens: new Set(), selEnt: new Set(), pag: {}, filtro: {}, grp: {}, destLote: 'uso_consumo', lastImport: null, reqOpts: null };
 
   function defaultUI() {
     return {
       view: 'painel', empresa: '', ref: '',
-      rev: { q: '', tipo: '', forca: ['forte', 'moderada', 'atencao'], regra: '', status: '', uf: '', min: '', page: 1, sort: 'forca' },
-      notas: { q: '', tipo: '', achados: false, page: 1, modo: 'notas' },
-      itens: { q: '', tipo: '', revisao: '', agrupar: '', ordem: 'az', page: 1, abertos: [] },
-      memoria: { tipo: 'ST', q: '', revisao: '', agrupar: '', filtros: {}, sort: null, vazias: false, page: 1, fechados: [] },
+      rev: { q: '', termos: [], tipo: '', forca: ['forte', 'moderada', 'atencao'], regra: '', status: '', uf: '', min: '', page: 1, sort: 'forca' },
+      notas: { q: '', termos: [], tipo: '', achados: false, page: 1, modo: 'notas', soSel: false },
+      itens: { q: '', termos: [], tipo: '', revisao: '', esc: '', agrupar: '', ordem: 'az', page: 1, abertos: [], soSel: false },
+      memoria: { tipo: 'ST', q: '', termos: [], revisao: '', agrupar: '', filtros: {}, sort: null, vazias: false, page: 1, fechados: [] },
+      ent: { q: '', termos: [], classe: '', origem: '', cob: '', page: 1, soSel: false },
       docs: { kind: '' },
-      vendas: { q: '', sit: '' }
+      vendas: { q: '', termos: [], sit: '' }
     };
   }
 
@@ -85,7 +88,53 @@
     setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity .3s'; setTimeout(() => el.remove(), 320); }, ms);
   }
 
-  const savePrefs = U.debounce(() => ST.prefSet('ui', { view: App.ui.view, empresa: App.ui.empresa, ref: App.ui.ref, rev: Object.assign({}, App.ui.rev, { page: 1 }), notas: Object.assign({}, App.ui.notas, { page: 1 }), itens: Object.assign({}, App.ui.itens, { page: 1, abertos: [] }), memoria: Object.assign({}, App.ui.memoria, { page: 1, fechados: [] }), vendas: App.ui.vendas }), 300);
+  const savePrefs = U.debounce(() => ST.prefSet('ui', { view: App.ui.view, empresa: App.ui.empresa, ref: App.ui.ref, rev: Object.assign({}, App.ui.rev, { page: 1 }), notas: Object.assign({}, App.ui.notas, { page: 1, soSel: false }), itens: Object.assign({}, App.ui.itens, { page: 1, abertos: [], soSel: false }), memoria: Object.assign({}, App.ui.memoria, { page: 1, fechados: [] }), ent: Object.assign({}, App.ui.ent, { page: 1, soSel: false }), vendas: App.ui.vendas }), 300);
+
+  /* ---------- Busca com vários valores (multisseleção na barra de busca) ---------- */
+  /** Termos da busca: as etiquetas fixadas e o que está digitado. Aparece o que tiver qualquer um deles. */
+  const termosDe = f => U.uniq((f.termos || []).concat(U.termosBusca(f.q)));
+  const buscaDe = f => U.buscaMulti(termosDe(f));
+  function chipsHTML(grp) {
+    const ts = App.ui[grp].termos || [];
+    return ts.map((t, i) => `<span class="ms-chip" title="${h(t)}">${h(t)}<button type="button" data-act="ms-rm" data-g="${grp}" data-i="${i}" title="Remover" aria-label="Remover ${h(t)}">${ic('x')}</button></span>`).join('')
+      + (ts.length > 1 ? `<button type="button" class="ms-limpar" data-act="ms-clear" data-g="${grp}">limpar</button>` : '');
+  }
+  /** Barra de busca que aceita vários valores: Enter fixa o valor digitado como etiqueta; ";" ou vírgula separam; uma lista colada vira várias etiquetas. */
+  function buscaHTML(grp, placeholder, aria) {
+    return `<div class="search ms" data-ms="${grp}">${ic('search')}<div class="ms-box"><span class="ms-chips">${chipsHTML(grp)}</span><input type="search" data-f="${grp}.q" value="${h(App.ui[grp].q)}" placeholder="${h(placeholder)}" aria-label="${h(aria)}" title="Vários valores de uma vez: tecle Enter depois de cada um, separe com ; ou vírgula, ou cole uma lista (ex.: números de NF copiados do Excel). Aparece o que tiver qualquer um deles."></div></div>`;
+  }
+  function atualizarChips(grp) { const el = document.querySelector(`.search.ms[data-ms="${grp}"] .ms-chips`); if (el) el.innerHTML = chipsHTML(grp); }
+  /** Redesenha o resultado da lista do grupo de filtros. */
+  function renderGrupo(grp) {
+    if (grp === 'rev') renderRevResults();
+    else if (grp === 'itens') { App.ui.itens.abertos = []; renderItensResults(); }
+    else if (grp === 'memoria') { App.ui.memoria.fechados = []; renderMemoriaResults(); }
+    else if (grp === 'ent') renderEntradasResults();
+    else if (grp === 'vendas') renderVendasResults();
+    else renderNotasResults();
+  }
+  /** Fixa como etiquetas os valores digitados ou colados na busca. */
+  function fixarTermos(grp, texto) {
+    const novos = U.termosBusca(texto);
+    if (!novos.length) return false;
+    const f = App.ui[grp];
+    f.termos = U.uniq((f.termos || []).concat(novos));
+    f.q = '';
+    const inp = document.querySelector(`[data-f="${grp}.q"]`);
+    if (inp) inp.value = '';
+    f.page = 1; savePrefs(); atualizarChips(grp); renderGrupo(grp);
+    return true;
+  }
+
+  /* ---------- Seleção de várias notas e itens ---------- */
+  const selSet = t => t === 'notas' ? App.selNotas : t === 'itens' ? App.selItens : App.selEnt;
+  function renderSel(t) { if (t === 'notas') renderNotasResults(); else if (t === 'itens') renderItensResults(); else renderEntradasResults(); }
+  const ckCel = (t, id, on, label) => `<td class="ck"><label><input type="checkbox" data-mk="${t}" data-id="${h(id)}" ${on ? 'checked' : ''} aria-label="${h(label || 'Selecionar')}"></label></td>`;
+  const ckTodos = (t, on) => `<th class="ck"><label><input type="checkbox" data-mkall="${t}" ${on ? 'checked' : ''} aria-label="Selecionar todos desta página" title="Selecionar todos desta página"></label></th>`;
+  /** Caixa de um grupo (todas as linhas dele): marcada se todas estão selecionadas, "parcial" se só algumas. */
+  const ckGrupo = (t, k, ids, label) => { const n = ids.filter(id => selSet(t).has(id)).length; return `<label><input type="checkbox" data-mkgrp="${t}" data-k="${h(k)}" ${n && n === ids.length ? 'checked' : ''} ${n && n < ids.length ? 'data-ind="1"' : ''} aria-label="${h(label)}" title="${h(label)}"></label>`; };
+  const marcarParciais = box => box.querySelectorAll('input[data-ind]').forEach(cb => { cb.indeterminate = true; });
+  const destOpts = () => Object.entries(L.DESTINACOES).map(([k, v]) => opt(k, k === '' ? 'Automático' : v, App.destLote)).join('');
   const persist = U.debounce(() => ST.save(App.state).then(updateStorageInfo), 350);
 
   function recompute() {
@@ -144,6 +193,7 @@
     const modo = App.ui.notas.modo;
     if (modo === 'itens') renderItensResults();
     else if (modo === 'memoria') renderMemoriaResults();
+    else if (modo === 'entradas') renderEntradasResults();
     else renderNotasResults();
   }
 
@@ -170,6 +220,7 @@
 
   function setView(view, extra = {}) {
     App.ui.view = view;
+    if (('empresa' in extra && (extra.empresa || '') !== App.ui.empresa) || ('ref' in extra && (extra.ref || '') !== App.ui.ref)) limparSelecoes();
     if ('empresa' in extra) App.ui.empresa = extra.empresa || '';
     if ('ref' in extra) App.ui.ref = extra.ref || '';
     if (extra.regra !== undefined) { App.ui.rev.regra = extra.regra; App.ui.rev.page = 1; }
@@ -367,7 +418,7 @@
               <td class="num">${i.itens === '' ? '' : i.itens}</td><td class="num">${i.valor === null ? '' : U.brl(i.valor)}</td>
               <td>${i.vinc ? `<span class="pill ${i.vincOk ? 'ok' : 'moderada'}">${h(i.vinc)}</span>` : ''}</td>
               <td>${warn ? `<span class="pill moderada" title="${h(d.warnings.join('\n'))}">${warn} aviso(s)</span>` : '<span class="sub">—</span>'}</td>
-              <td class="nowrap">${['itens', 'previa', 'saidas', 'simples', 'entradas'].includes(d.kind) ? `<button class="btn sm ghost" type="button" data-act="edit-link" data-doc="${h(d.id)}" title="Ajustar vínculo">${ic('edit')}</button>` : ''}<button class="btn sm ghost danger" type="button" data-act="rm-doc" data-doc="${h(d.id)}" title="Remover documento">${ic('trash')}</button></td></tr>`;
+              <td class="nowrap">${d.kind === 'entradas' ? `<button class="btn sm ghost" type="button" data-go="notas" data-modo="entradas"${i.companyId ? ` data-empresa="${h(i.companyId)}"` : ''}${i.companyId && i.ref ? ` data-ref="${h(i.ref)}"` : ''} title="Ver todos os itens escriturados">${ic('list')}</button>` : ''}${['itens', 'previa', 'saidas', 'simples', 'entradas'].includes(d.kind) ? `<button class="btn sm ghost" type="button" data-act="edit-link" data-doc="${h(d.id)}" title="Ajustar vínculo">${ic('edit')}</button>` : ''}<button class="btn sm ghost danger" type="button" data-act="rm-doc" data-doc="${h(d.id)}" title="Remover documento">${ic('trash')}</button></td></tr>`;
           }).join('') : '<tr class="empty-row"><td colspan="10">Nenhum documento importado.</td></tr>'}</tbody>
         </table></div>
       </div>
@@ -436,7 +487,7 @@
       <div class="card">
         <div class="card-head"><h3>Produtos vendidos</h3><span class="pill neutro">${an.produtos.length}</span>
           <div class="sp chips">${FILTROS_VENDAS.map(([k, n]) => `<button type="button" class="chip ${App.ui.vendas.sit === k ? 'on' : ''}" data-act="vendas-filtro" data-v="${k}">${n} (${an.produtos.filter(x => passaFiltroVendas(x, k)).length})</button>`).join('')}</div></div>
-        <div class="card-pad" style="padding-top:0"><input type="search" id="vendas-q" style="width:100%" value="${h(App.ui.vendas.q)}" placeholder="Buscar por produto, código, GTIN ou NCM…" aria-label="Buscar produto"></div>
+        <div class="toolbar" style="padding-top:0">${buscaHTML('vendas', 'Buscar por produto, código, GTIN ou NCM…', 'Buscar produto')}</div>
         <div id="vendas-results"></div>
       </div>
       ${cardEntradas(an)}
@@ -465,8 +516,11 @@
   function renderVendasResults() {
     const box = $('#vendas-results'), an = App.vendasAn;
     if (!box || !an) return;
-    const S = V().SIT, f = App.ui.vendas, q = U.norm(f.q), qd = U.digits(f.q);
-    const rows = an.produtos.filter(p => passaFiltroVendas(p, f.sit) && (!q || U.norm(p.nome + ' ' + p.cod).includes(q) || (qd.length >= 4 && (U.digits(p.ean).includes(qd) || p.ncm.startsWith(qd)))));
+    const S = V().SIT, f = App.ui.vendas;
+    // cada termo: palavras no nome ou código; número (4+ dígitos) também no GTIN ou no início do NCM
+    const termos = termosDe(f).map(t => ({ ws: U.norm(t).split(' ').filter(Boolean), d: /^[\d\s./-]+$/.test(t) ? U.digits(t) : '' }));
+    const casaP = p => { const txt = U.norm(p.nome + ' ' + p.cod); return termos.some(t => t.ws.every(w => txt.includes(w)) || (t.d.length >= 4 && (U.digits(p.ean).includes(t.d) || p.ncm.startsWith(t.d)))); };
+    const rows = an.produtos.filter(p => passaFiltroVendas(p, f.sit) && (!termos.length || casaP(p)));
     const lim = 300;
     box.innerHTML = `<div class="table-wrap"><table class="data"><thead><tr><th>Situação</th><th>Produto</th><th>NCM</th><th>CEST</th><th>CSOSN</th><th class="num">Receita</th><th class="num">ICMS a mais</th><th>Ajuste</th></tr></thead><tbody>
       ${rows.slice(0, lim).map(p => {
@@ -482,7 +536,6 @@
       }).join('') || '<tr class="empty-row"><td colspan="8">Nenhum produto no filtro.</td></tr>'}</tbody></table></div>
       ${rows.length > lim ? `<div class="card-pad small muted">Mostrando ${lim} de ${rows.length} produtos — use a busca ou os filtros. O Excel traz todos.</div>` : ''}`;
   }
-  const vendasBuscaDebounced = U.debounce(v => { App.ui.vendas.q = v; savePrefs(); renderVendasResults(); }, 200);
 
   function setVendasParam(t) {
     const an = App.vendasAn; if (!an) return;
@@ -780,7 +833,7 @@
    * ============================================================ */
   function filteredFindings() {
     const f = App.ui.rev;
-    const q = U.norm(f.q);
+    const casa = buscaDe(f);
     const min = f.min ? U.num(f.min) : 0;
     let list = App.model.findings.filter(x => inScope(x)
       && (!f.tipo || x.tipo === f.tipo)
@@ -789,7 +842,7 @@
       && (f.status === 'todos' ? true : f.status ? x.status === f.status : x.status !== 'descartado')
       && (!f.uf || x.ufRemetente === f.uf)
       && (!min || x.valorRevisar >= min)
-      && (!q || U.norm([x.numero, x.descricao, x.ncm, U.fmtNCM(x.ncm), x.cest, U.fmtCEST(x.cest), x.regra, x.resumo, x.cnpjRemetente, U.fmtCNPJ(x.cnpjRemetente), x.chave, x.gtin].join(' ')).includes(q)));
+      && casa([x.numero, x.descricao, x.ncm, U.fmtNCM(x.ncm), x.cest, U.fmtCEST(x.cest), x.regra, x.resumo, x.cnpjRemetente, U.fmtCNPJ(x.cnpjRemetente), x.chave, x.gtin].join(' ')));
     if (f.sort === 'valor') list = list.slice().sort((a, b) => b.valorRevisar - a.valorRevisar);
     else if (f.sort === 'nf') list = list.slice().sort((a, b) => String(a.referencia).localeCompare(String(b.referencia)) || (+a.numero - +b.numero) || (b.valorRevisar - a.valorRevisar));
     return list;
@@ -803,7 +856,7 @@
     return `<div class="stack">
       <div class="card">
         <div class="toolbar">
-          <div class="search">${ic('search')}<input type="search" data-f="rev.q" value="${h(f.q)}" placeholder="Buscar NF, produto, NCM, CEST, CNPJ, chave…" aria-label="Buscar"></div>
+          ${buscaHTML('rev', 'Buscar NF, produto, NCM, CEST, CNPJ, chave…', 'Buscar')}
           <select data-f="rev.tipo" aria-label="Tributo">${opt('', 'ST e Equalização', f.tipo)}${opt('ST', 'Somente ICMS-ST', f.tipo)}${opt('EQ', 'Somente Equalização', f.tipo)}</select>
           <select data-f="rev.regra" aria-label="Tipo de achado">${opt('', 'Todos os achados', f.regra)}${regras.map(r => opt(r, L.REGRAS[r].nome, f.regra)).join('')}</select>
           <select data-f="rev.status" aria-label="Status">${opt('', 'Ativos (exceto descartados)', f.status)}${Object.entries(L.STATUS).map(([k, v]) => opt(k, v, f.status)).join('')}${opt('todos', 'Todos os status', f.status)}</select>
@@ -959,13 +1012,23 @@
     if (k === 'status' && el.value === 'solicitado') { const inp = document.querySelector(`[data-dec="data"][data-fid="${CSS.escape(id)}"]`); if (inp && !inp.value) inp.value = dec.data; }
   }
 
+  /** Grava a destinação de cada produto (pelo GTIN ou pela descrição) para a empresa; '' volta ao automático. Devolve quantos produtos. */
+  function gravarDestinacao(itens, valor) {
+    const chaves = new Set();
+    itens.forEach(it => {
+      const g = U.digits(it.gtin);
+      const key = g.length >= 8 ? `${it.companyId}|G${g}` : `${it.companyId}|D${U.normKey(it.descricao).slice(0, 50)}`;
+      E.catKeys(it.companyId, it).filter(k => !k.startsWith('*|')).forEach(k => { delete App.state.catalog[k]; });
+      if (valor) App.state.catalog[key] = { destinacao: valor, descricao: it.descricao, ncm: it.ncm, gtin: g, companyId: it.companyId, atualizadoEm: new Date().toISOString() };
+      chaves.add(key);
+    });
+    return chaves.size;
+  }
+
   function setDestinacao(el) {
     const it = App.model.itemsById.get(el.dataset.dest);
     if (!it) return;
-    const g = U.digits(it.gtin);
-    const key = g.length >= 8 ? `${it.companyId}|G${g}` : `${it.companyId}|D${U.normKey(it.descricao).slice(0, 50)}`;
-    E.catKeys(it.companyId, it).filter(k => !k.startsWith('*|')).forEach(k => { delete App.state.catalog[k]; });
-    if (el.value) App.state.catalog[key] = { destinacao: el.value, descricao: it.descricao, ncm: it.ncm, gtin: g, companyId: it.companyId, atualizadoEm: new Date().toISOString() };
+    gravarDestinacao([it], el.value);
     commit({ render: false });
     renderNav();
     if (App.ui.view === 'revisao') renderRevResults();
@@ -981,7 +1044,7 @@
   function nfRows() {
     const m = App.model;
     const f = App.ui.notas;
-    const q = U.norm(f.q);
+    const casa = buscaDe(f);
     return m.nfs.map(nf => {
       const chs = nf.charges.filter(inScope);
       if (!chs.length) return null;
@@ -994,20 +1057,22 @@
       };
     }).filter(Boolean).filter(r => (!f.tipo || (f.tipo === 'AMBOS' ? r.st.length && r.eq.length : f.tipo === 'ST' ? r.st.length : r.eq.length))
       && (!f.achados || r.rev > 0)
-      && (!q || U.norm([r.nf.numero, r.nf.cnpjRemetente, U.fmtCNPJ(r.nf.cnpjRemetente), r.nf.chave, r.nf.remetenteNome, r.nf.ufRemetente].concat(r.chs.flatMap(c => c.itens.map(i => i.descricao + ' ' + i.ncm + ' ' + (i.cest || '')))).join(' ')).includes(q)))
+      && (!f.soSel || App.selNotas.has(r.nf.key))
+      && casa([r.nf.numero, r.nf.cnpjRemetente, U.fmtCNPJ(r.nf.cnpjRemetente), r.nf.chave, r.nf.remetenteNome, r.nf.ufRemetente].concat(r.chs.flatMap(c => c.itens.map(i => i.descricao + ' ' + i.ncm + ' ' + (i.cest || '')))).join(' ')))
       .sort((a, b) => b.rev - a.rev || (+a.nf.numero - +b.nf.numero));
   }
 
   function viewNotas() {
-    const modo = ['itens', 'memoria'].includes(App.ui.notas.modo) ? App.ui.notas.modo : 'notas';
-    const seletor = `<div class="chips" role="group" aria-label="Ver por">${[['notas', 'Notas'], ['itens', 'Itens'], ['memoria', 'Memória de cálculo']].map(([k, n]) => `<button type="button" class="chip ${modo === k ? 'on' : ''}" aria-pressed="${modo === k}" data-act="modo-notas" data-v="${k}">${n}</button>`).join('')}</div>`;
+    const modo = ['itens', 'memoria', 'entradas'].includes(App.ui.notas.modo) ? App.ui.notas.modo : 'notas';
+    const seletor = `<div class="chips" role="group" aria-label="Ver por">${[['notas', 'Notas', 'Notas cobradas pela SEFAZ'], ['itens', 'Itens', 'Itens cobrados pela SEFAZ'], ['memoria', 'Memória de cálculo', 'Memória de cálculo da SEFAZ, linha a linha'], ['entradas', 'Entradas escrituradas', 'Todos os itens das notas de entrada da escrituração (Domínio ou SPED), com ou sem cobrança da SEFAZ']].map(([k, n, t]) => `<button type="button" class="chip ${modo === k ? 'on' : ''}" aria-pressed="${modo === k}" data-act="modo-notas" data-v="${k}" title="${h(t)}">${n}</button>`).join('')}</div>`;
     if (modo === 'itens') return viewItens(seletor);
     if (modo === 'memoria') return viewMemoria(seletor);
+    if (modo === 'entradas') return viewEntradas(seletor);
     const f = App.ui.notas;
     return `<div class="card">
       <div class="toolbar">
         ${seletor}
-        <div class="search">${ic('search')}<input type="search" data-f="notas.q" value="${h(f.q)}" placeholder="Buscar NF, CNPJ, chave, produto, NCM…" aria-label="Buscar notas"></div>
+        ${buscaHTML('notas', 'Buscar NF, CNPJ, chave, produto, NCM…', 'Buscar notas')}
         <select data-f="notas.tipo" aria-label="Tributo">${opt('', 'Todas as cobranças', f.tipo)}${opt('ST', 'Com ICMS-ST', f.tipo)}${opt('EQ', 'Com Equalização', f.tipo)}${opt('AMBOS', 'Cobradas nos dois (ST e EQ)', f.tipo)}</select>
         <label class="check small"><input type="checkbox" data-f="notas.achados" ${f.achados ? 'checked' : ''}> Somente com valor a revisar</label>
       </div>
@@ -1045,25 +1110,34 @@
     itemsub: { nome: 'Item do Subanexo I', chave: r => { const e = subPrincipal(r.it); return `${r.it.tipo}:${e ? e.cest : '-'}`; }, rot: r => { const e = subPrincipal(r.it), txt = e ? `item ${e.item} · CEST ${U.fmtCEST(e.cest)} — ${e.desc}` : ''; return r.it.tipo === 'EQ' ? (e ? `Equalização — NCM também aparece no ${txt}` : 'Equalização — NCM fora da relação de ST') : (e ? txt.charAt(0).toUpperCase() + txt.slice(1) : 'ICMS-ST — fora da relação de ST'); }, sk: r => { const e = subPrincipal(r.it); return `${r.it.tipo === 'EQ' ? 'Z' : 'A'}${e ? e.cest : '9999999'}`; } },
     mva: { nome: 'MVA aplicada', chave: r => r.it.tipo === 'ST' && r.it.mvaAj !== null && r.it.mvaAj !== undefined ? U.fmt(r.it.mvaAj, 1) : 'x', rot: r => r.it.tipo === 'ST' ? (r.it.mvaAj === null || r.it.mvaAj === undefined ? 'MVA não calculada (pauta)' : 'MVA ' + U.fmt(r.it.mvaAj, 1) + '%') : 'Equalização (sem MVA)', sk: r => r.it.tipo === 'ST' && r.it.mvaAj !== null && r.it.mvaAj !== undefined ? r.it.mvaAj : 1e9 },
     percentual: { nome: 'Percentual da Equalização', chave: r => r.it.tipo === 'EQ' ? String(r.it.percentual || 0) : 'x', rot: r => r.it.tipo === 'EQ' ? 'Percentual ' + U.pct(r.it.percentual || 0) : 'ICMS-ST (sem percentual)', sk: r => r.it.tipo === 'EQ' ? (r.it.percentual || 0) : 1e9 },
-    situacao: { nome: 'Situação na revisão', chave: r => r.forca || 'sem', rot: r => r.forca ? L.FORCAS[r.forca].nome : 'Sem apontamento', sk: r => r.forca ? L.FORCAS[r.forca].ordem : 9 }
+    situacao: { nome: 'Situação na revisão', chave: r => r.forca || 'sem', rot: r => r.forca ? L.FORCAS[r.forca].nome : 'Sem apontamento', sk: r => r.forca ? L.FORCAS[r.forca].ordem : 9 },
+    cfopesc: { nome: 'CFOP escriturado', chave: r => r.esc ? (r.esc.cfop || 'sem') : 'nao', rot: r => r.esc ? (r.esc.cfop ? `CFOP ${r.esc.cfop} — ${CLASSE(r.esc.classe).nome}` : 'Escriturado sem CFOP') : 'Não localizado na escrituração', sk: r => r.esc ? (r.esc.cfop || '0') : '9999' }
   };
+  /** Opções de agrupamento (o CFOP escriturado só aparece com a escrituração importada). */
+  const agruparOpts = cur => Object.entries(AGRUPAR).filter(([k]) => k !== 'cfopesc' || cruzEnt().docs.length).map(([k, a]) => opt(k, 'Agrupar por ' + inicialMin(a.nome), cur)).join('');
 
-  /** Itens no escopo (empresa e referência do topo) com os achados ativos e o valor a revisar de cada um. */
+  /** Filtro pela classificação da escrituração do item cobrado. */
+  const passaEsc = (r, v) => v === 'nao' ? !r.esc : !!r.esc && (v === 'uso' ? USO.includes(r.esc.classe) : v === 'revenda' ? ['revenda', 'revenda_st'].includes(r.esc.classe) : !USO.concat('revenda', 'revenda_st').includes(r.esc.classe));
+
+  /** Itens no escopo (empresa e referência do topo) com os achados ativos, o valor a revisar e a escrituração de cada um. */
   function itemRows(f = App.ui.itens) {
-    const m = App.model, q = U.norm(f.q);
+    const m = App.model, casa = buscaDe(f), X = cruzEnt();
     const ativos = m.findings.filter(x => inScope(x) && !['descartado', 'indeferido'].includes(x.status));
     const porItem = U.groupBy(ativos.filter(x => x.itemId), x => x.itemId);
     const porCobranca = U.groupBy(ativos.filter(x => !x.itemId), x => x.chargeId);
+    const filtrarEsc = f.esc && X.docs.length;
     return m.items.filter(inScope).map(it => {
       const fsI = porItem[it.id] || [], fsN = porCobranca[it.chargeId] || [];
       const fs = fsI.concat(fsN); // achado da NF inteira (ex.: devolução, ME isenta) vale para todos os itens dela
       const forca = fs.length ? fs.map(x => x.forca).sort((a, b) => L.FORCAS[a].ordem - L.FORCAS[b].ordem)[0] : '';
       const icms = it.icms || 0;
       const rev = U.round2(fsN.some(x => x.integral) ? icms : Math.min(icms, U.sum(fsI, x => x.valorRevisar)));
-      return { it, fs, forca, rev, nf: m.nfsByKey.get(it.nfKey) };
+      return { it, fs, forca, rev, nf: m.nfsByKey.get(it.nfKey), esc: X.porItemSefaz.get(it.id) || null };
     }).filter(r => (!f.tipo || r.it.tipo === f.tipo)
       && (!f.revisao || (f.revisao === 'com' ? r.fs.length > 0 : f.revisao === 'valor' ? r.rev > 0 : r.fs.length === 0))
-      && (!q || U.norm([r.it.descricao, r.it.ncm, U.fmtNCM(r.it.ncm), r.it.cest, U.fmtCEST(r.it.cest), gtinDe(r.it), 'NF ' + r.it.numero, r.it.cnpjRemetente, U.fmtCNPJ(r.it.cnpjRemetente), r.nf && r.nf.remetenteNome].filter(Boolean).join(' ')).includes(q)));
+      && (!f.soSel || App.selItens.has(r.it.id))
+      && (!filtrarEsc || passaEsc(r, f.esc))
+      && casa([r.it.descricao, r.it.ncm, U.fmtNCM(r.it.ncm), r.it.cest, U.fmtCEST(r.it.cest), gtinDe(r.it), 'NF ' + r.it.numero, r.it.cnpjRemetente, U.fmtCNPJ(r.it.cnpjRemetente), r.nf && r.nf.remetenteNome, r.esc && 'CFOP ' + r.esc.cfop].filter(Boolean).join(' ')));
   }
 
   const ordenar = (lista, ordem, rotulo, icms, rev, sk) => lista.sort((a, b) => ordem === 'icms' ? icms(b) - icms(a)
@@ -1088,13 +1162,15 @@
 
   function viewItens(seletor) {
     const f = App.ui.itens;
+    const temEsc = cruzEnt().docs.length > 0;
     return `<div class="card">
       <div class="toolbar">
         ${seletor}
-        <div class="search">${ic('search')}<input type="search" data-f="itens.q" value="${h(f.q)}" placeholder="Buscar produto, NCM, CEST, GTIN, NF, fornecedor…" aria-label="Buscar itens"></div>
+        ${buscaHTML('itens', 'Buscar produto, NCM, CEST, GTIN, NF, fornecedor…', 'Buscar itens')}
         <select data-f="itens.tipo" aria-label="Tributo">${opt('', 'ST e Equalização', f.tipo)}${opt('ST', 'ICMS-ST', f.tipo)}${opt('EQ', 'Equalização', f.tipo)}</select>
         <select data-f="itens.revisao" aria-label="Revisão">${opt('', 'Todos os itens', f.revisao)}${opt('com', 'Para revisão (com achado)', f.revisao)}${opt('valor', 'Com valor a revisar', f.revisao)}${opt('sem', 'Sem apontamento', f.revisao)}</select>
-        <select data-f="itens.agrupar" aria-label="Agrupar">${opt('', 'Sem agrupar', f.agrupar)}${Object.entries(AGRUPAR).map(([k, a]) => opt(k, 'Agrupar por ' + inicialMin(a.nome), f.agrupar)).join('')}</select>
+        ${temEsc ? `<select data-f="itens.esc" aria-label="Escrituração">${opt('', 'Escrituração: todos', f.esc)}${opt('uso', 'Escriturados como uso e consumo ou ativo', f.esc)}${opt('revenda', 'Escriturados como revenda', f.esc)}${opt('outra', 'Escriturados com outro CFOP', f.esc)}${opt('nao', 'Não localizados na escrituração', f.esc)}</select>` : ''}
+        <select data-f="itens.agrupar" aria-label="Agrupar">${opt('', 'Sem agrupar', f.agrupar)}${agruparOpts(f.agrupar)}</select>
         <select data-f="itens.ordem" aria-label="Ordenar">${opt('az', 'Ordem alfabética', f.ordem)}${opt('icms', 'Maior ICMS cobrado', f.ordem)}${opt('rev', 'Maior valor a revisar', f.ordem)}</select>
       </div>
       <div id="itens-results"></div>
@@ -1108,36 +1184,61 @@
   }
   const mvaOuPerc = it => it.tipo === 'ST' ? (it.mvaAj === null || it.mvaAj === undefined ? '—' : U.pct(it.mvaAj)) : U.pct(it.percentual || 0);
 
+  /** Linha "Escriturado com CFOP …" do item cobrado e, se foi escriturado como uso e consumo ou ativo e o app ainda o trata como revenda, o aviso. */
+  function escLinha(it, esc) {
+    if (!esc) return '';
+    const cl = CLASSE(esc.classe), uso = USO.includes(esc.classe);
+    const dv = it.dest && it.dest.valor;
+    const aviso = uso && it.tipo === 'ST' && (!dv || dv === 'revenda') ? ` · <span class="aviso-esc">no app está como ${dv ? 'revenda' : 'revenda (automático)'}</span>` : '';
+    return `<div class="sub">Escriturado: CFOP <b class="${uso ? 'cfop-uso' : ''}">${h(esc.cfop || '—')}</b> · ${h(cl.nome)}${aviso}</div>`;
+  }
+
   function tabelaItens(slice) {
-    return `<thead><tr><th>NF</th><th>Item</th><th>Fornecedor</th><th class="num">Mercadoria</th><th class="num">Base</th><th class="num">MVA / %</th><th class="num">ICMS cobrado</th><th class="num">A revisar</th><th>Revisão</th></tr></thead>
-      <tbody>${slice.length ? slice.map(r => { const it = r.it; return `<tr class="click" data-nf="${h(it.nfKey)}" tabindex="0">
+    const allSel = slice.length && slice.every(r => App.selItens.has(r.it.id));
+    return `<thead><tr>${ckTodos('itens', allSel)}<th>NF</th><th>Item</th><th>Fornecedor</th><th class="num">Mercadoria</th><th class="num">Base</th><th class="num">MVA / %</th><th class="num">ICMS cobrado</th><th class="num">A revisar</th><th>Revisão</th></tr></thead>
+      <tbody>${slice.length ? slice.map(r => { const it = r.it, sel = App.selItens.has(it.id); return `<tr class="click ${sel ? 'sel' : ''}" data-nf="${h(it.nfKey)}" tabindex="0">
+        ${ckCel('itens', it.id, sel, 'Selecionar o item')}
         <td class="nowrap"><b>${h(it.numero)}</b><div class="sub">${tipoPill(it.tipo)} ${h(U.refLabel(it.referencia))}</div></td>
-        <td class="desc"><div class="small strong">${h(it.descricao)}</div><div class="sub">${h([ncmCest(it.ncm, it.cest), gtinDe(it) ? 'GTIN ' + gtinDe(it) : ''].filter(Boolean).join(' · ') || 'sem NCM')}</div></td>
+        <td class="desc"><div class="small strong">${h(it.descricao)}</div><div class="sub">${h([ncmCest(it.ncm, it.cest), gtinDe(it) ? 'GTIN ' + gtinDe(it) : ''].filter(Boolean).join(' · ') || 'sem NCM')}</div>${escLinha(it, r.esc)}</td>
         <td class="small">${h((r.nf && r.nf.remetenteNome) || U.fmtCNPJ(it.cnpjRemetente) || '—')}<div class="sub">${h(it.ufRemetente || '')}</div></td>
         <td class="num">${U.brl(it.valorTotal)}</td><td class="num">${U.brl(it.base)}</td><td class="num">${mvaOuPerc(it)}</td>
         <td class="num strong">${U.brl(it.icms)}</td><td class="num">${r.rev ? U.brl(r.rev) : '<span class="sub">—</span>'}</td><td>${revisaoCel(r)}</td></tr>`; }).join('')
-      : '<tr class="empty-row"><td colspan="9">Nenhum item no filtro.</td></tr>'}</tbody>`;
+      : '<tr class="empty-row"><td colspan="10">Nenhum item no filtro.</td></tr>'}</tbody>`;
   }
 
   function tabelaGrupos(slice, crit) {
     const abertos = new Set(App.ui.itens.abertos);
     const nome = AGRUPAR[crit].nome;
-    return `<thead><tr><th>${h(nome)}</th><th class="num">Itens</th><th class="num">NFs</th><th>Detalhe</th><th class="num">Mercadoria</th><th class="num">ICMS cobrado</th><th class="num">A revisar</th><th>Revisão</th></tr></thead>
+    const allSel = slice.length && slice.every(g => g.rows.every(r => App.selItens.has(r.it.id)));
+    return `<thead><tr>${ckTodos('itens', allSel)}<th>${h(nome)}</th><th class="num">Itens</th><th class="num">NFs</th><th>Detalhe</th><th class="num">Mercadoria</th><th class="num">ICMS cobrado</th><th class="num">A revisar</th><th>Revisão</th></tr></thead>
       <tbody>${slice.length ? slice.map(g => {
         const aberto = abertos.has(g.k);
         const det = [!['ncm', 'ncmcest'].includes(crit) && g.ncms.length ? 'NCM ' + lst(g.ncms) : '', !['cest', 'ncmcest'].includes(crit) && g.cests.length ? 'CEST ' + lst(g.cests) : '', crit !== 'mva' && g.mvas.length ? 'MVA ' + lst(g.mvas) : ''].filter(Boolean).join(' · ');
         const descs = crit !== 'descricao' ? g.descs.slice(0, 2).join(' | ') + (g.descs.length > 2 ? ` +${g.descs.length - 2}` : '') : '';
         return `<tr class="grp">
+          <td class="ck">${ckGrupo('itens', g.k, g.rows.map(r => r.it.id), `Selecionar os ${g.itens} itens do grupo`)}</td>
           <td class="desc"><button type="button" class="btn sm ghost icon-toggle" data-act="toggle-grupo" data-k="${h(g.k)}" aria-expanded="${aberto}" title="${aberto ? 'Ocultar' : 'Mostrar'} os itens">${ic('chevron', aberto ? 'rot90' : '')}</button><b class="small">${h(g.rot)}</b> ${g.tipos.map(t => tipoPill(t)).join(' ')}</td>
           <td class="num">${g.itens}</td><td class="num">${g.nfs}</td>
           <td class="small">${h(det)}${descs ? `<div class="sub">${h(descs)}</div>` : ''}</td>
           <td class="num">${U.brl(g.valor)}</td><td class="num strong">${U.brl(g.icms)}</td><td class="num">${g.rev ? U.brl(g.rev) : '<span class="sub">—</span>'}</td>
           <td class="nowrap">${g.comAchado ? `<span class="pill moderada">${g.comAchado} com achado</span>` : '<span class="sub">—</span>'}</td></tr>
-          ${aberto ? g.rows.map(r => { const it = r.it; return `<tr class="click sub-row" data-nf="${h(it.nfKey)}" tabindex="0">
-            <td class="desc"><div class="small">${h(it.descricao)}</div><div class="sub">NF ${h(it.numero)} · ${h(U.refLabel(it.referencia))} · ${h([ncmCest(it.ncm, it.cest), gtinDe(it) ? 'GTIN ' + gtinDe(it) : ''].filter(Boolean).join(' · '))}</div></td>
+          ${aberto ? g.rows.map(r => { const it = r.it, sel = App.selItens.has(it.id); return `<tr class="click sub-row ${sel ? 'sel' : ''}" data-nf="${h(it.nfKey)}" tabindex="0">
+            ${ckCel('itens', it.id, sel, 'Selecionar o item')}
+            <td class="desc"><div class="small">${h(it.descricao)}</div><div class="sub">NF ${h(it.numero)} · ${h(U.refLabel(it.referencia))} · ${h([ncmCest(it.ncm, it.cest), gtinDe(it) ? 'GTIN ' + gtinDe(it) : ''].filter(Boolean).join(' · '))}</div>${escLinha(it, r.esc)}</td>
             <td class="num">${tipoPill(it.tipo)}</td><td></td><td class="small">${h((r.nf && r.nf.remetenteNome) || U.fmtCNPJ(it.cnpjRemetente) || '')}<div class="sub">${it.tipo === 'ST' ? 'MVA' : 'Percentual'} ${mvaOuPerc(it)}</div></td>
             <td class="num">${U.brl(it.valorTotal)}</td><td class="num">${U.brl(it.icms)}</td><td class="num">${r.rev ? U.brl(r.rev) : '<span class="sub">—</span>'}</td><td>${revisaoCel(r)}</td></tr>`; }).join('') : ''}`;
-      }).join('') : '<tr class="empty-row"><td colspan="8">Nenhum item no filtro.</td></tr>'}</tbody>`;
+      }).join('') : '<tr class="empty-row"><td colspan="9">Nenhum item no filtro.</td></tr>'}</tbody>`;
+  }
+
+  /** Faixa de ações dos itens selecionados: destinação em lote e "mostrar só os selecionados". */
+  function bulkItens(nSel) {
+    const f = App.ui.itens;
+    if (!nSel && !f.soSel) return '';
+    return `<div class="bulk"><b>${nSel} item(ns) selecionado(s)</b>
+      <span class="small">Destinação do produto:</span><select data-bulk-dest="itens" aria-label="Destinação dos itens selecionados">${destOpts()}</select>
+      <button class="btn sm" type="button" data-act="aplicar-dest" data-t="itens" ${nSel ? '' : 'disabled'}>Aplicar</button>
+      <label class="check small"><input type="checkbox" data-sonly="itens" ${f.soSel ? 'checked' : ''}> Mostrar só os selecionados</label>
+      <button class="btn sm ghost" type="button" data-act="sel-clear" data-t="itens">Limpar seleção</button></div>`;
   }
 
   function renderItensResults() {
@@ -1151,11 +1252,160 @@
     const pages = Math.max(1, Math.ceil(unidades.length / PAGE));
     if (f.page > pages) f.page = pages;
     const slice = unidades.slice((f.page - 1) * PAGE, f.page * PAGE);
+    App.pag.itens = crit ? slice.flatMap(g => g.rows.map(r => r.it.id)) : slice.map(r => r.it.id);
+    App.filtro.itens = rows.map(r => r.it.id);
+    App.grp.itens = new Map(crit ? slice.map(g => [g.k, g.rows.map(r => r.it.id)]) : []);
     const com = rows.filter(r => r.fs.length).length;
+    const nSel = [...App.selItens].filter(id => App.model.itemsById.has(id)).length;
     box.innerHTML = `<div class="sumline"><b>${crit ? `${unidades.length} grupo(s)` : `${rows.length} item(ns)`}</b><span class="muted small">· ${crit ? `${rows.length} itens · ` : ''}${com} com achado · ICMS cobrado ${U.brl(U.sum(rows, r => r.it.icms))} · a revisar ${U.brl(U.sum(rows, r => r.rev))}</span>
-        <div class="sp"><button class="btn sm" type="button" data-act="export-itens" title="Planilha com ${crit ? 'o agrupamento e ' : ''}os itens desta lista">${ic('download')} Excel</button></div></div>
+        <div class="sp">${rows.length ? `<button class="btn sm ghost" type="button" data-act="sel-todos" data-t="itens" title="Seleciona todos os itens deste filtro, em todas as páginas">${ic('check')} Selecionar os ${rows.length}</button>` : ''}<button class="btn sm" type="button" data-act="export-itens" title="Planilha com ${crit ? 'o agrupamento e ' : ''}os itens desta lista">${ic('download')} Excel</button></div></div>
+      ${bulkItens(nSel)}
       <div class="table-wrap"><table class="data">${crit ? tabelaGrupos(slice, crit) : tabelaItens(slice)}</table></div>
       ${pages > 1 ? `<div class="pager">Página ${f.page} de ${pages}<button class="btn sm" type="button" data-act="page" data-t="itens" data-p="${f.page - 1}" ${f.page <= 1 ? 'disabled' : ''}>Anterior</button><button class="btn sm" type="button" data-act="page" data-t="itens" data-p="${f.page + 1}" ${f.page >= pages ? 'disabled' : ''}>Próxima</button></div>` : ''}`;
+    marcarParciais(box);
+  }
+
+  /* ---------- Entradas escrituradas: todos os itens das notas de entrada (Domínio ou SPED), com ou sem cobrança da SEFAZ ---------- */
+  let cacheEnt = { model: null, val: null };
+  /** Itens escriturados cruzados com as cobranças da SEFAZ (refeito a cada nova análise). */
+  function cruzEnt() {
+    if (cacheEnt.model !== App.model) {
+      let val;
+      try { val = V().itensEntradas(App.state, App.model); }
+      catch (e) { console.error(e); val = { docs: [], notas: [], linhas: [], porItemSefaz: new Map(), porNfKey: new Map(), semNota: [], cobertas: new Set() }; }
+      val.porId = new Map(val.linhas.map(r => [r.id, r]));
+      cacheEnt = { model: App.model, val };
+    }
+    return cacheEnt.val;
+  }
+  const CLASSE = k => V().CLASSES_ENT[k] || V().CLASSES_ENT.outra;
+  const USO = ['uso', 'uso_st', 'ativo'];
+  const FILTROS_ENT = [['', 'Todos'], ['uso_inter', 'Uso e consumo ou ativo de outro estado'], ['uso', 'Uso e consumo ou ativo'], ['revenda', 'Revenda ou industrialização'], ['bonif', 'Bonificação ou brinde'], ['devolucao', 'Devoluções'], ['outra', 'Outras']];
+  function passaClasse(r, k) {
+    if (!k) return true;
+    if (k === 'uso_inter') return USO.includes(r.classe) && r.inter;
+    if (k === 'uso') return USO.includes(r.classe);
+    if (k === 'revenda') return r.classe === 'revenda' || r.classe === 'revenda_st';
+    if (k === 'outra') return ['servico', 'outra', 'sem'].includes(r.classe);
+    return r.classe === k;
+  }
+  const emEscopoEnt = N => (!App.ui.empresa || N.companyId === App.ui.empresa) && (!App.ui.ref || N.ref === App.ui.ref);
+  const hayEnt = r => [r.nota.nf, 'NF ' + r.nota.nf, r.nota.fornecedor, r.nota.cnpj, U.fmtCNPJ(r.nota.cnpj), r.nota.uf, r.nota.chave, r.cod, r.nome, r.ncm, U.fmtNCM(r.ncm), 'CFOP ' + r.cfop, CLASSE(r.classe).nome, r.gtin, r.sefaz.map(s => `${s.descricao} ${s.cest || ''}`).join(' ')].join(' ');
+  /** Itens escriturados no escopo, com os filtros da tela (sem o de classificação, quando "semClasse"). */
+  function entRows(semClasse) {
+    const f = App.ui.ent, casa = buscaDe(f);
+    const out = [];
+    cruzEnt().notas.filter(emEscopoEnt).forEach(N => N.itens.forEach(r => {
+      if (!semClasse && !passaClasse(r, f.classe)) return;
+      if ((f.origem === 'inter' && !r.inter) || (f.origem === 'interna' && r.inter)) return;
+      if ((f.cob === 'com' && !N.cobrancas.length) || (f.cob === 'sem' && N.cobrancas.length) || (f.cob === 'item' && !r.sefaz.length)) return;
+      if ((f.cob === 'ST' || f.cob === 'EQ') && !r.sefaz.some(s => s.tipo === f.cob)) return;
+      if (f.soSel && !App.selEnt.has(r.id)) return;
+      if (casa(hayEnt(r))) out.push(r);
+    }));
+    return out;
+  }
+  /** Itens cobrados pela SEFAZ que correspondem aos itens escriturados selecionados. */
+  const itensSefazSel = () => { const X = cruzEnt(); return U.uniq([...App.selEnt].map(id => X.porId.get(id)).filter(Boolean).flatMap(r => r.sefaz)); };
+
+  function viewEntradas(seletor) {
+    const f = App.ui.ent;
+    return `<div class="card">
+      <div class="toolbar">
+        ${seletor}
+        ${buscaHTML('ent', 'Buscar NF, produto, NCM, CFOP, fornecedor, CNPJ…', 'Buscar nas entradas')}
+        <select data-f="ent.origem" aria-label="Origem">${opt('', 'Todas as origens', f.origem)}${opt('inter', 'De outro estado', f.origem)}${opt('interna', 'Do próprio estado', f.origem)}</select>
+        <select data-f="ent.cob" aria-label="Cobrança da SEFAZ">${opt('', 'Com e sem cobrança da SEFAZ', f.cob)}${opt('com', 'NF com cobrança da SEFAZ', f.cob)}${opt('item', 'Item com cobrança localizada', f.cob)}${opt('ST', 'Item cobrado no ICMS-ST', f.cob)}${opt('EQ', 'Item cobrado na Equalização', f.cob)}${opt('sem', 'NF sem cobrança da SEFAZ', f.cob)}</select>
+      </div>
+      <div id="ent-results"></div>
+    </div>`;
+  }
+
+  function bulkEnt(nSel) {
+    const f = App.ui.ent;
+    if (!nSel && !f.soSel) return '';
+    const sefaz = itensSefazSel();
+    return `<div class="bulk"><b>${nSel} item(ns) selecionado(s)</b><span class="small">· ${sefaz.length} com cobrança da SEFAZ localizada</span>
+      <span class="small">Destinação do produto:</span><select data-bulk-dest="ent" aria-label="Destinação dos itens cobrados">${destOpts()}</select>
+      <button class="btn sm" type="button" data-act="aplicar-dest" data-t="ent" ${sefaz.length ? '' : 'disabled'} title="Grava a destinação nos itens cobrados pela SEFAZ que correspondem aos selecionados">Aplicar aos itens cobrados</button>
+      <button class="btn sm" type="button" data-act="ent-ver-itens" ${sefaz.length ? '' : 'disabled'}>${ic('list')} Ver nos itens cobrados</button>
+      <label class="check small"><input type="checkbox" data-sonly="ent" ${f.soSel ? 'checked' : ''}> Mostrar só os selecionados</label>
+      <button class="btn sm ghost" type="button" data-act="sel-clear" data-t="ent">Limpar seleção</button></div>`;
+  }
+
+  function itemEntHTML(r, fsPorItem) {
+    const N = r.nota, sel = App.selEnt.has(r.id), cl = CLASSE(r.classe), uso = USO.includes(r.classe);
+    const cob = r.sefaz.length ? r.sefaz.map(s => {
+      const fs = fsPorItem[s.id] || [];
+      const forca = fs.length ? fs.map(y => y.forca).sort((a, b) => L.FORCAS[a].ordem - L.FORCAS[b].ordem)[0] : '';
+      return `<div>${tipoPill(s.tipo)} <b class="small">${U.brl(s.icms)}</b> <span class="sub">ref. ${h(U.refLabel(s.referencia))}</span>${forca ? ' ' + forcaPill(forca) : ''}${s.descricao && U.normKey(s.descricao) !== U.normKey(r.nome) ? `<div class="sub clamp2" title="${h(s.descricao)}">na memória: ${h(s.descricao)}</div>` : ''}</div>`;
+    }).join('') : N.cobrancas.length ? `<span class="sub">${N.cobrancas.some(c => c.itens.length) ? 'Item não localizado na memória da NF' : 'NF cobrada; memória de cálculo não importada'}</span>` : '<span class="sub">—</span>';
+    const alvo = r.sefaz.find(s => s.tipo === 'ST') || r.sefaz[0];
+    const dv = alvo && alvo.dest && alvo.dest.valor;
+    return `<tr class="${sel ? 'sel' : ''}">
+      ${ckCel('ent', r.id, sel, 'Selecionar o item')}
+      <td class="desc"><div class="small strong">${h(r.nome)}</div><div class="sub">Cód. ${h(r.cod)} · item ${h(r.item)}${r.qtd ? ' · qtd ' + h(fmtQtd(r.qtd)) : ''}${r.cst ? ' · CST/CSOSN ' + h(r.cst) : ''}</div></td>
+      <td class="small nowrap">${h(U.fmtNCM(r.ncm) || '—')}</td>
+      <td><b class="${uso ? 'cfop-uso' : ''}">${h(r.cfop || '—')}</b>${r.cfopIncoerente ? `<div class="sub aviso-esc" title="CFOP ${r.cfop.charAt(0) === '1' ? 'de entrada do estado' : 'interestadual'} com fornecedor ${N.interestadual ? 'de outro estado' : 'do estado'}">não confere com a UF</div>` : ''}</td>
+      <td><span class="pill ${cl.cls}">${h(cl.nome)}</span>${uso ? `<div class="sub">${r.inter ? 'vindo de outro estado' : 'do próprio estado'}</div>` : ''}</td>
+      <td class="num">${U.brl(r.valor)}${r.icmsST ? `<div class="sub">ICMS-ST ${U.brl(r.icmsST)}</div>` : ''}</td>
+      <td style="min-width:160px">${cob}</td>
+      <td>${alvo ? destSelect(alvo) : '<span class="sub">—</span>'}${alvo && uso && alvo.tipo === 'ST' && (!dv || dv === 'revenda') ? '<div class="sub aviso-esc" title="Escriturado como uso e consumo ou ativo, mas no app o item cobrado no ICMS-ST está como revenda">no app está como revenda</div>' : ''}</td></tr>`;
+  }
+
+  function notaEntHTML(N, l, fsPorItem) {
+    const c = App.model.companies.get(N.companyId);
+    const cfops = N.cfops.length ? N.cfops : U.uniq(N.itens.map(r => r.cfop).filter(Boolean));
+    const cob = N.cobrancas.length ? N.cobrancas.map(ch => `<span class="nowrap">${tipoPill(ch.tipo, ch.tributoCodigo)} <span class="small">${U.brl(ch.valorICMS)}</span> <span class="sub">ref. ${h(U.refLabel(ch.referencia))}${ch.itens.length ? '' : ' · sem memória'}</span></span>`).join(' ') : '<span class="sub">Sem cobrança da SEFAZ</span>';
+    return `<tr class="grp ent-grp">
+      <td class="ck">${ckGrupo('ent', N.id, l.map(r => r.id), `Selecionar os itens da NF ${N.nf}`)}</td>
+      <td colspan="7"><div class="ent-nf"><b>NF ${h(N.nf)}</b>${N.serie ? `<span class="sub">série ${h(N.serie)}</span>` : ''}<span class="small strong">${h(N.fornecedor || 'Fornecedor sem nome')}</span><span class="sub">${h([U.fmtCNPJ(N.cnpj), N.uf].filter(Boolean).join(' · '))}</span>${N.interestadual ? '<span class="pill atencao">outro estado</span>' : ''}<span class="sub">emissão ${h(U.brDate(N.emissao) || '—')}${N.entrada ? ' · entrada ' + h(U.brDate(N.entrada)) : ''}</span><span class="small">${U.brl(N.valor)}</span>${cfops.length ? `<span class="sub">CFOP ${h(cfops.join(' / '))}</span>` : ''}${l.length < N.itens.length ? `<span class="sub">${l.length} de ${N.itens.length} itens no filtro</span>` : ''}${!App.ui.empresa && (App.model.companies.size > 1 || !c) ? `<span class="sub">${h(c ? nomeCurto(c) : 'sem empresa vinculada')}</span>` : ''}</div>
+        <div class="ent-cob">${cob}${N.nfKeys.length ? `<button class="btn sm ghost" type="button" data-act="open-nf" data-nf="${h(N.nfKeys[0])}">${ic('file')} Abrir a NF cobrada</button>` : ''}</div></td></tr>
+      ${l.map(r => itemEntHTML(r, fsPorItem)).join('')}`;
+  }
+
+  function renderEntradasResults() {
+    const box = $('#ent-results');
+    if (!box) return;
+    const X = cruzEnt(), f = App.ui.ent;
+    const base = X.notas.filter(emEscopoEnt);
+    const semEmpresa = X.docs.filter(d => !d.link || !d.link.companyId).length;
+    if (!base.length) {
+      App.pag.ent = []; App.filtro.ent = []; App.grp.ent = new Map();
+      box.innerHTML = `<div class="card-pad"><div class="callout"><b>Nenhuma nota de entrada escriturada${App.ui.empresa || App.ui.ref ? ' nesta empresa e referência' : ''}.</b> Importe a <b>Relação de Produtos por Nota</b> da Domínio (XLS com as entradas) ou o <b>SPED Fiscal</b> (EFD ICMS/IPI, TXT) do mês. Aqui aparecem todos os itens das notas de entrada — inclusive os que a SEFAZ não cobrou —, com o CFOP escriturado, a classificação (uso e consumo, ativo, revenda…), a origem e a cobrança da SEFAZ de cada um.${semEmpresa ? ` Há ${semEmpresa} documento(s) de entradas sem empresa vinculada: importe o cartão CNPJ ou ajuste o vínculo em Importar (ícone de lápis).` : ''}</div></div>`;
+      return;
+    }
+    const todos = entRows(true);
+    const rows = todos.filter(r => passaClasse(r, f.classe));
+    const porNota = new Map();
+    rows.forEach(r => { const l = porNota.get(r.nota); if (l) l.push(r); else porNota.set(r.nota, [r]); });
+    const grupos = [...porNota.entries()];
+    const GP = 30;
+    const pages = Math.max(1, Math.ceil(grupos.length / GP));
+    if (f.page > pages) f.page = pages;
+    const slice = grupos.slice((f.page - 1) * GP, f.page * GP);
+    App.pag.ent = slice.flatMap(([, l]) => l.map(r => r.id));
+    App.filtro.ent = rows.map(r => r.id);
+    App.grp.ent = new Map(slice.map(([N, l]) => [N.id, l.map(r => r.id)]));
+    const fsPorItem = U.groupBy(App.model.findings.filter(x => x.itemId && !['descartado', 'indeferido'].includes(x.status)), x => x.itemId);
+    const usoInter = rows.filter(r => USO.includes(r.classe) && r.inter);
+    const nSel = [...App.selEnt].filter(id => X.porId.has(id)).length;
+    const allSel = App.pag.ent.length && App.pag.ent.every(id => App.selEnt.has(id));
+    const semNota = X.semNota.filter(c => (!App.ui.empresa || c.companyId === App.ui.empresa) && (!App.ui.ref || c.referencia === App.ui.ref));
+    const semVinc = base.filter(N => !N.companyId).length;
+    box.innerHTML = `
+      <div class="toolbar" style="padding-top:0"><div class="chips" role="group" aria-label="Classificação pelo CFOP">${FILTROS_ENT.map(([k, n]) => `<button type="button" class="chip ${f.classe === k ? 'on' : ''}" aria-pressed="${f.classe === k}" data-act="ent-classe" data-v="${k}">${n} (${todos.filter(r => passaClasse(r, k)).length})</button>`).join('')}</div></div>
+      ${semVinc ? `<div class="card-pad" style="padding-top:0"><div class="callout warn">${semVinc} nota(s) de entrada sem empresa vinculada: sem a empresa, não dá para cruzar com as cobranças da SEFAZ. Importe o cartão CNPJ ou ajuste o vínculo em Importar (ícone de lápis).</div></div>` : ''}
+      <div class="sumline"><b>${grupos.length} nota(s) · ${rows.length} item(ns)</b><span class="muted small">· ${U.brl(U.sum(rows, r => r.valor))} · uso e consumo ou ativo de outro estado: ${usoInter.length} item(ns), ${U.brl(U.sum(usoInter, r => r.valor))} · ${rows.filter(r => r.sefaz.length).length} com cobrança da SEFAZ localizada</span>
+        <div class="sp">${rows.length ? `<button class="btn sm ghost" type="button" data-act="sel-todos" data-t="ent" title="Seleciona todos os itens deste filtro, em todas as páginas">${ic('check')} Selecionar os ${rows.length}</button>` : ''}<button class="btn sm" type="button" data-act="export-entradas" title="Planilha com os itens desta lista">${ic('download')} Excel</button></div></div>
+      ${bulkEnt(nSel)}
+      <div class="table-wrap"><table class="data ent">
+        <thead><tr>${ckTodos('ent', allSel)}<th>Item escriturado</th><th>NCM</th><th>CFOP</th><th>Classificação</th><th class="num">Valor</th><th>Cobrança da SEFAZ</th><th title="Destinação do produto no app (vale para o item cobrado pela SEFAZ)">Destinação</th></tr></thead>
+        <tbody>${slice.length ? slice.map(([N, l]) => notaEntHTML(N, l, fsPorItem)).join('') : '<tr class="empty-row"><td colspan="8">Nenhum item no filtro.</td></tr>'}</tbody>
+      </table></div>
+      ${pages > 1 ? `<div class="pager">Página ${f.page} de ${pages}<button class="btn sm" type="button" data-act="page" data-t="ent" data-p="${f.page - 1}" ${f.page <= 1 ? 'disabled' : ''}>Anterior</button><button class="btn sm" type="button" data-act="page" data-t="ent" data-p="${f.page + 1}" ${f.page >= pages ? 'disabled' : ''}>Próxima</button></div>` : ''}
+      ${semNota.length ? `<div class="card-pad"><div class="callout warn"><b>Cobranças da SEFAZ sem nota nesta escrituração:</b> ${semNota.slice(0, 40).map(c => `<a href="#" data-act="open-nf" data-nf="${h(c.nfKey)}">NF ${h(c.numero)}</a> (${c.tipo === 'EQ' ? 'Equalização' : c.tipo === 'ST' ? 'ICMS-ST' : h(c.tipo)}, ref. ${h(U.refLabel(c.referencia))}${+c.valorICMS ? ', ' + U.brl(+c.valorICMS) : ''})`).join('; ')}${semNota.length > 40 ? ` e mais ${semNota.length - 40}` : ''}. Confira se essas notas foram lançadas, ou importe a escrituração do mês em que entraram.</div></div>` : ''}`;
+    marcarParciais(box);
   }
 
   /* ---------- Memória de cálculo: grade completa, linha a linha, com colunas auxiliares do fornecedor ---------- */
@@ -1241,10 +1491,15 @@
       { k: 'achados', t: 'Achados', tipo: 'txt', v: achadosTxt, conf: true, larga: true }
     ]
   };
-  const colunasMemoria = tipo => COLS_AUX.concat(tipo === 'EQ' ? COLS_EQ : COLS_ST, COLS_CONF[tipo === 'EQ' ? 'EQ' : 'ST']);
+  /** Colunas da escrituração (só com as entradas importadas). */
+  const COLS_ESC = [
+    { k: 'cfopEsc', t: 'CFOP escriturado', tipo: 'txt', v: r => r.esc ? r.esc.cfop || '' : '', conf: true },
+    { k: 'classeEsc', t: 'Classificação na escrituração', tipo: 'txt', v: r => r.esc ? CLASSE(r.esc.classe).nome : 'Não localizado', conf: true }
+  ];
+  const colunasMemoria = tipo => COLS_AUX.concat(tipo === 'EQ' ? COLS_EQ : COLS_ST, COLS_CONF[tipo === 'EQ' ? 'EQ' : 'ST'], cruzEnt().docs.length ? COLS_ESC : []);
   const textoCel = (c, r) => FMT[c.tipo](c.v(r));
 
-  /** Filtro de coluna: texto (contém) ou, nas colunas de valor, comparação (">100", "<=50", "=10"). */
+  /** Filtro de coluna: texto (contém; vários valores separados por ";" ou "|" — basta um) ou, nas colunas de valor, comparação (">100", "<=50", "=10"). */
   function passaFiltro(c, r, filtro) {
     const fv = String(filtro).trim();
     if (!fv) return true;
@@ -1253,7 +1508,9 @@
       const x = +c.v(r) || 0, y = U.num(mm[2]);
       return mm[1] === '>' ? x > y : mm[1] === '<' ? x < y : mm[1] === '>=' ? x >= y : mm[1] === '<=' ? x <= y : Math.abs(x - y) < 0.005;
     }
-    return U.norm(textoCel(c, r)).includes(U.norm(fv));
+    const txt = U.norm(textoCel(c, r));
+    const partes = fv.split(/[;|]/).map(p => U.norm(p.trim())).filter(Boolean);
+    return !partes.length || partes.some(p => txt.includes(p));
   }
   function comparar(c, a, b) {
     if (c.s) { const x = c.s(a), y = c.s(b); return typeof x === 'number' ? x - y : String(x).localeCompare(String(y), 'pt-BR', { numeric: true }); }
@@ -1265,7 +1522,7 @@
   function memoriaDados() {
     const f = App.ui.memoria;
     const tipo = f.tipo === 'EQ' ? 'EQ' : 'ST';
-    const base = itemRows({ tipo, revisao: f.revisao, q: f.q });
+    const base = itemRows({ tipo, revisao: f.revisao, q: f.q, termos: f.termos });
     const todas = colunasMemoria(tipo);
     const cols = f.vazias ? todas : todas.filter(c => c.aux || c.conf || c.sempre || base.some(r => !vazio(c.v(r))));
     const filtros = Object.entries(f.filtros || {}).filter(([k, v]) => String(v || '').trim() && cols.some(c => c.k === k));
@@ -1282,9 +1539,9 @@
       <div class="toolbar">
         ${seletor}
         <div class="chips" role="group" aria-label="Tributo">${[['ST', 'ICMS-ST (333)'], ['EQ', 'Equalização (349)']].map(([k, n]) => `<button type="button" class="chip ${(f.tipo === 'EQ' ? 'EQ' : 'ST') === k ? 'on' : ''}" aria-pressed="${(f.tipo === 'EQ' ? 'EQ' : 'ST') === k}" data-act="mem-tipo" data-v="${k}">${n}</button>`).join('')}</div>
-        <div class="search">${ic('search')}<input type="search" data-f="memoria.q" value="${h(f.q)}" placeholder="Buscar em todas as colunas: produto, NCM, NF, fornecedor…" aria-label="Buscar na memória"></div>
+        ${buscaHTML('memoria', 'Buscar em todas as colunas: produto, NCM, NF, fornecedor…', 'Buscar na memória')}
         <select data-f="memoria.revisao" aria-label="Revisão">${opt('', 'Todos os itens', f.revisao)}${opt('com', 'Para revisão (com achado)', f.revisao)}${opt('valor', 'Com valor a revisar', f.revisao)}${opt('sem', 'Sem apontamento', f.revisao)}</select>
-        <select data-f="memoria.agrupar" aria-label="Agrupar">${opt('', 'Sem agrupar', f.agrupar)}${Object.entries(AGRUPAR).map(([k, a]) => opt(k, 'Agrupar por ' + inicialMin(a.nome), f.agrupar)).join('')}</select>
+        <select data-f="memoria.agrupar" aria-label="Agrupar">${opt('', 'Sem agrupar', f.agrupar)}${agruparOpts(f.agrupar)}</select>
         <label class="check small"><input type="checkbox" data-f="memoria.vazias" ${f.vazias ? 'checked' : ''}> Colunas vazias</label>
         ${semNome ? `<button class="btn sm" type="button" data-act="buscar-fornecedores" title="Consulta a razão social pelo CNPJ (BrasilAPI)">${ic('search')} Razão social de ${semNome} fornecedor(es)</button>` : ''}
       </div>
@@ -1411,6 +1668,32 @@
     return `<div class="cover" title="Base ST ${U.brl(r.baseST)} · Base EQ ${U.brl(r.baseEQ)} · Valor NF ${U.brl(v)} (${U.fmt(tot, 1)}%)"><div class="bar"><span class="st" style="width:${s.toFixed(1)}%"></span><span class="${over ? 'over' : 'eq'}" style="width:${(over ? 100 - s : e).toFixed(1)}%"></span></div><div class="sub">${r.semItens ? 'sem memória' : U.fmt(tot, 1) + '% da NF'}${over ? ' · <b style="color:var(--forte)">excede</b>' : ''}</div></div>`;
   }
 
+  /** Escrituração da NF cobrada: CFOPs lançados na entrada (uso e consumo em destaque) ou "Não escriturada". */
+  function escNF(r) {
+    const X = cruzEnt();
+    const Ns = X.porNfKey.get(r.nf.key) || [];
+    if (Ns.length) {
+      const linhas = Ns.flatMap(N => N.itens);
+      const cfops = U.uniq(linhas.map(l => l.cfop).filter(Boolean));
+      const classes = U.uniq(linhas.map(l => l.classe));
+      const uso = classes.some(k => USO.includes(k));
+      return `<span class="nowrap">${cfops.map(cf => `<b class="small ${USO.includes(V().classeCfop(cf)) ? 'cfop-uso' : ''}">${h(cf)}</b>`).join(' / ') || '<span class="sub">sem CFOP</span>'}</span><div class="sub">${h(classes.length === 1 ? CLASSE(classes[0]).nome : uso ? 'inclui uso e consumo ou ativo' : 'vários CFOPs')}</div>`;
+    }
+    const coberta = r.chs.some(c => X.cobertas.has(`${c.companyId}|${c.referencia}`));
+    return coberta ? '<span class="pill atencao" title="A NF não está na escrituração de entradas importada para a referência da cobrança: confira se foi lançada ou se entrou em outro mês">Não localizada</span>' : '<span class="sub" title="Escrituração desta referência não importada">—</span>';
+  }
+
+  function bulkNotas(nSel) {
+    const f = App.ui.notas;
+    if (!nSel && !f.soSel) return '';
+    return `<div class="bulk"><b>${nSel} nota(s) selecionada(s)</b>
+      <span class="small">Situação:</span><select data-bulk-sit="1" aria-label="Situação das notas selecionadas">${Object.entries(L.SITUACOES_NF).map(([k, v]) => opt(k, v, App.sitLote || '')).join('')}</select>
+      <button class="btn sm" type="button" data-act="aplicar-sit" ${nSel ? '' : 'disabled'}>Aplicar</button>
+      <button class="btn sm" type="button" data-act="notas-ver-itens" ${nSel ? '' : 'disabled'}>${ic('list')} Ver os itens</button>
+      <label class="check small"><input type="checkbox" data-sonly="notas" ${f.soSel ? 'checked' : ''}> Mostrar só as selecionadas</label>
+      <button class="btn sm ghost" type="button" data-act="sel-clear" data-t="notas">Limpar seleção</button></div>`;
+  }
+
   function renderNotasResults() {
     const box = $('#notas-results');
     if (!box) return;
@@ -1419,13 +1702,20 @@
     const pages = Math.max(1, Math.ceil(rows.length / PAGE));
     if (f.page > pages) f.page = pages;
     const slice = rows.slice((f.page - 1) * PAGE, f.page * PAGE);
+    App.pag.notas = slice.map(r => r.nf.key);
+    App.filtro.notas = rows.map(r => r.nf.key);
+    const temEsc = cruzEnt().docs.length > 0;
+    const nSel = [...App.selNotas].filter(k => App.model.nfsByKey.has(k)).length;
+    const allSel = slice.length && slice.every(r => App.selNotas.has(r.nf.key));
     box.innerHTML = `<div class="sumline"><b>${rows.length} nota(s)</b><span class="muted small">· ICMS-ST ${U.brl(U.sum(rows, r => r.stICMS))} · Equalização ${U.brl(U.sum(rows, r => r.eqICMS))} · a revisar ${U.brl(U.sum(rows, r => r.rev))}</span>
-      <div class="sp"><span class="small muted"><i class="dot" style="background:#6366f1"></i> base ST <i class="dot" style="background:#db2777;margin-left:8px"></i> base EQ</span></div></div>
+      <div class="sp">${rows.length ? `<button class="btn sm ghost" type="button" data-act="sel-todos" data-t="notas" title="Seleciona todas as notas deste filtro, em todas as páginas">${ic('check')} Selecionar as ${rows.length}</button>` : ''}<span class="small muted"><i class="dot" style="background:#6366f1"></i> base ST <i class="dot" style="background:#db2777;margin-left:8px"></i> base EQ</span></div></div>
+      ${bulkNotas(nSel)}
       <div class="table-wrap"><table class="data">
-      <thead><tr><th>NF</th><th>Remetente</th><th>Emissão</th><th class="num">Valor da NF</th><th class="num">ICMS-ST</th><th class="num">Equalização</th><th>Bases × valor da NF</th><th class="num">A revisar</th><th>Achados</th><th>Situação</th></tr></thead>
+      <thead><tr>${ckTodos('notas', allSel)}<th>NF</th><th>Remetente</th><th>Emissão</th><th class="num">Valor da NF</th><th class="num">ICMS-ST</th><th class="num">Equalização</th><th>Bases × valor da NF</th>${temEsc ? '<th title="CFOP lançado na entrada (Domínio ou SPED)">Escrituração</th>' : ''}<th class="num">A revisar</th><th>Achados</th><th>Situação</th></tr></thead>
       <tbody>${slice.length ? slice.map(r => {
-        const cnt = U.groupBy(r.fs, x => x.forca);
-        return `<tr class="click" data-nf="${h(r.nf.key)}" tabindex="0">
+        const cnt = U.groupBy(r.fs, x => x.forca), sel = App.selNotas.has(r.nf.key);
+        return `<tr class="click ${sel ? 'sel' : ''}" data-nf="${h(r.nf.key)}" tabindex="0">
+          ${ckCel('notas', r.nf.key, sel, 'Selecionar a NF ' + r.nf.numero)}
           <td class="nowrap"><b>${h(r.nf.numero)}</b><div class="sub">${r.chs.map(c => U.refLabel(c.referencia)).filter((v, i, a) => a.indexOf(v) === i).join(', ')}</div></td>
           <td class="small">${h(r.nf.remetenteNome || U.fmtCNPJ(r.nf.cnpjRemetente))}<div class="sub">${h([r.nf.remetenteNome ? U.fmtCNPJ(r.nf.cnpjRemetente) : '', r.nf.ufRemetente].filter(Boolean).join(' · '))}</div></td>
           <td class="small nowrap">${h(U.brDate(r.nf.dataEmissao))}</td>
@@ -1433,11 +1723,29 @@
           <td class="num">${r.st.length ? U.brl(r.stICMS) : '<span class="sub">—</span>'}</td>
           <td class="num">${r.eq.length ? U.brl(r.eqICMS) : '<span class="sub">—</span>'}</td>
           <td>${coverBar(r)}</td>
+          ${temEsc ? `<td class="small">${escNF(r)}</td>` : ''}
           <td class="num strong">${r.rev ? U.brl(r.rev) : '<span class="sub">—</span>'}</td>
           <td class="nowrap">${['forte', 'moderada', 'atencao'].filter(k => cnt[k]).map(k => `<span class="pill ${k}">${cnt[k].length}</span>`).join(' ') || '<span class="sub">—</span>'}</td>
           <td class="small">${r.flag && r.flag.situacao ? `<span class="pill forte">${h(L.SITUACOES_NF[r.flag.situacao])}</span>` : '<span class="sub">Normal</span>'}</td></tr>`;
-      }).join('') : '<tr class="empty-row"><td colspan="10">Nenhuma nota no filtro.</td></tr>'}</tbody></table></div>
+      }).join('') : `<tr class="empty-row"><td colspan="${temEsc ? 12 : 11}">Nenhuma nota no filtro.</td></tr>`}</tbody></table></div>
       ${pages > 1 ? `<div class="pager">Página ${f.page} de ${pages}<button class="btn sm" type="button" data-act="page" data-t="notas" data-p="${f.page - 1}" ${f.page <= 1 ? 'disabled' : ''}>Anterior</button><button class="btn sm" type="button" data-act="page" data-t="notas" data-p="${f.page + 1}" ${f.page >= pages ? 'disabled' : ''}>Próxima</button></div>` : ''}`;
+  }
+
+  /** Grava a mesma situação em todas as notas selecionadas. */
+  function marcarSituacao(v) {
+    const keys = [...App.selNotas].filter(k => App.model.nfsByKey.has(k));
+    if (!keys.length) return;
+    const nome = L.SITUACOES_NF[v] || 'Normal';
+    if (!confirm(`Marcar ${keys.length} nota(s) como "${nome}"?${v ? ' Elas entram na lista de revisão com o pedido de desvinculação.' : ''}`)) return;
+    keys.forEach(k => {
+      const cur = Object.assign({}, App.state.noteFlags[k] || {});
+      cur.situacao = v;
+      if (!cur.situacao && !cur.obs) delete App.state.noteFlags[k]; else App.state.noteFlags[k] = cur;
+    });
+    commit({ render: false });
+    renderNav();
+    renderNotasView();
+    toast(`${keys.length} nota(s) marcada(s) como "${nome}".`, 'ok');
   }
 
   function openNF(key) {
@@ -1454,15 +1762,24 @@
       const l = fByItem[it.id] || [];
       return (it.dupEQ || it.dupST ? '<div class="tag-dup">Duplicado ST × EQ</div>' : '') + l.map(x => `<a href="#" data-act="open-finding" data-fid="${h(x.id)}" class="pill ${x.forca}" style="text-decoration:none;margin:1px 2px 1px 0" title="${h(x.resumo)}">${h(L.REGRAS[x.ruleId].nome)}</a>`).join('');
     };
+    // escrituração da entrada (Domínio ou SPED) desta NF
+    const X = cruzEnt();
+    const Ns = X.porNfKey.get(key) || [];
+    const coberta = chs.some(ch => X.cobertas.has(`${ch.companyId}|${ch.referencia}`));
+    const secEsc = Ns.length ? `<div class="sec card card-pad"><h4>Escrituração da entrada</h4>
+        ${Ns.map(N => { const usoI = N.itens.filter(r => USO.includes(r.classe)); return `<div class="small">${h(N.formato)} · ref. ${h(U.refLabel(N.ref))} · entrada ${h(U.brDate(N.entrada) || '—')} · ${N.itens.length} item(ns) · ${U.brl(N.valor)} · CFOP ${h(U.uniq(N.itens.map(r => r.cfop).filter(Boolean)).join(' / ') || '—')}${usoI.length ? ` · <b class="cfop-uso">${usoI.length} item(ns) como uso e consumo ou ativo${N.interestadual ? ', vindos de outro estado' : ''}</b>` : ''}</div>`; }).join('')}
+        <div style="margin-top:8px"><button class="btn sm" type="button" data-act="ent-da-nf" data-nf="${h(key)}">${ic('list')} Ver todos os itens escriturados da NF</button></div></div>`
+      : coberta ? `<div class="callout warn">Esta NF não está na escrituração de entradas importada para ${h(U.uniq(chs.map(ch => U.refLabel(ch.referencia))).join(', '))}. Confira se ela foi lançada ou se entrou em outro mês.</div>` : '';
+    const escIt = it => escLinha(it, X.porItemSefaz.get(it.id));
     const tabela = ch => {
       if (!ch.itens.length) return `<div class="callout warn">Memória de cálculo desta cobrança não importada. <a href="#" data-go="importar">Importar</a></div>`;
       if (ch.tipo === 'ST') return `<div class="table-wrap"><table class="data"><thead><tr><th>Item</th><th class="num">Custo final</th><th class="num">MVA aj.</th><th class="num">Crédito</th><th class="num">ICMS</th><th>Destinação</th><th>Sinais</th></tr></thead><tbody>${ch.itens.map(it => `<tr>
-        <td class="desc"><div class="small strong">${h(it.descricao)}</div><div class="sub">${h(ncmCest(it.ncm, it.cest) || 'sem NCM/CEST')}</div></td>
+        <td class="desc"><div class="small strong">${h(it.descricao)}</div><div class="sub">${h(ncmCest(it.ncm, it.cest) || 'sem NCM/CEST')}</div>${escIt(it)}</td>
         <td class="num">${U.brl(it.custoFinal)}</td><td class="num">${it.mvaAj === null ? '—' : U.pct(it.mvaAj)}</td><td class="num">${U.brl(it.credito)}</td><td class="num strong">${U.brl(it.icms)}</td>
         <td>${destSelect(it)}</td><td style="min-width:140px">${sinais(it)}</td></tr>`).join('')}</tbody>
         <tfoot><tr><td>Total (${ch.itens.length} itens)</td><td class="num">${U.brl(ch.somaBase)}</td><td></td><td></td><td class="num">${U.brl(ch.somaItensICMS)}</td><td colspan="2"></td></tr></tfoot></table></div>`;
       return `<div class="table-wrap"><table class="data"><thead><tr><th>Item</th><th class="num">Base</th><th class="num">%</th><th class="num">ICMS</th><th>Sinais</th></tr></thead><tbody>${ch.itens.map(it => `<tr>
-        <td class="desc"><div class="small strong">${h(it.descricao)}</div><div class="sub">NCM ${h(U.fmtNCM(it.ncm))}${it.ncmTruncado ? ' (truncado)' : ''}</div></td>
+        <td class="desc"><div class="small strong">${h(it.descricao)}</div><div class="sub">NCM ${h(U.fmtNCM(it.ncm))}${it.ncmTruncado ? ' (truncado)' : ''}</div>${escIt(it)}</td>
         <td class="num">${U.brl(it.base)}</td><td class="num">${U.fmt(it.percentual || 0, 2)}</td><td class="num strong">${U.brl(it.icms)}</td><td style="min-width:140px">${sinais(it)}</td></tr>`).join('')}</tbody>
         <tfoot><tr><td>Total (${ch.itens.length} itens)</td><td class="num">${U.brl(ch.somaBase)}</td><td></td><td class="num">${U.brl(ch.somaItensICMS)}</td><td></td></tr></tfoot></table></div>`;
     };
@@ -1484,6 +1801,7 @@
           <label class="field"><span>Observação / documento</span><input type="text" data-nfflag="obs" data-nf="${h(key)}" value="${h(flag.obs || '')}" placeholder="Ex.: NF-e de devolução nº 123"></label></div>
           <div class="sub" style="margin-top:6px">Se a NF foi devolvida, cancelada ou a mercadoria não chegou, marque aqui: o pedido de desvinculação é gerado com a fundamentação.</div>
         </div>
+        ${secEsc}
         ${chs.map(ch => `<div class="sec"><div class="row" style="margin-bottom:8px">${tipoPill(ch.tipo, ch.tributoCodigo)}<b>${h(ch.tributoNome || '')}</b><span class="sub">ref. ${h(U.refLabel(ch.referencia))} · cobrado ${U.brl(ch.valorICMS)}${ch.itens.length ? ` · soma dos itens ${U.brl(ch.somaItensICMS)}` : ''}</span>${ch.revisao.total ? `<span class="pill forte" style="margin-left:auto">a revisar ${U.brl(ch.revisao.total)}</span>` : ''}</div>${tabela(ch)}</div>`).join('')}
         ${nf.xml ? `<div class="callout ok">XML da NF-e importado: destinatário ${h(U.fmtCNPJ(nf.xml.data.destinatario.cnpj))}, ${nf.xml.data.itens.length} itens, ICMS-ST destacado ${U.brl(nf.xml.data.totais.vST)}.</div>` : '<div class="callout">Dica: importe o XML desta NF-e para confirmar ICMS-ST retido pelo remetente, destinatário e linhas repetidas.</div>'}
       </div>`, { nf: key });
@@ -1782,6 +2100,9 @@
           <li>Abra <b>Revisão</b>: filtre, confira cada achado, ajuste a destinação dos produtos e marque o status.</li>
           <li>Em <b>Notas e itens → Memória de cálculo</b>: a memória inteira, linha a linha (ICMS-ST ou Equalização), com as colunas da SEFAZ e, à esquerda, NF, referência, CNPJ e razão social do fornecedor, UF e emissão. Cada coluna tem filtro (texto, ou "&gt;100", "&lt;50" nas de valor) e ordena ao clicar no título; dá para agrupar com subtotais, e o rodapé traz os totais. O botão <b>Excel</b> leva exatamente o que está na grade, com filtro. A razão social vem do XML; sem ele, informe em <i>Tabelas e regras → Fornecedores</i> ou use <b>Buscar razão social</b> (consulta pública pelo CNPJ).</li>
           <li>Em <b>Notas e itens → Itens</b>: veja todos os itens cobrados, filtre os que são para revisão ou os sem apontamento e agrupe por descrição, NCM, CEST, NCM e CEST, GTIN, fornecedor, nota, segmento ou item do Subanexo I, MVA e outros — cada grupo mostra itens, notas e valores e abre a lista de itens. O botão <b>Excel</b> leva a lista (e o agrupamento) para conferir em outros portais, como a Econet.</li>
+          <li>Em <b>Notas e itens → Entradas escrituradas</b>: com a <b>Relação de Produtos por Nota</b> da Domínio ou o <b>SPED Fiscal</b> do mês importados, aparecem <b>todos</b> os itens das notas de entrada — inclusive os que a SEFAZ não cobrou —, com o CFOP lançado, a classificação (uso e consumo, ativo, revenda, bonificação, devolução…), a origem (outro estado ou o próprio) e a cobrança da SEFAZ de cada item. O filtro <b>Uso e consumo ou ativo de outro estado</b> mostra os itens em que cabe o diferencial de alíquotas, sem MVA, e não a ST; quando um desses itens foi cobrado como ST e no app está como revenda, aparece o aviso, e a destinação pode ser gravada para vários itens de uma vez. A escrituração também aparece na lista de notas, na de itens (filtro e agrupamento por CFOP escriturado), na memória de cálculo e na ficha da NF.</li>
+          <li><b>Seleção de várias notas e itens:</b> marque as caixas (ou "Selecionar os N" para o filtro inteiro, em todas as páginas). Com notas marcadas: situação em lote e "Ver os itens"; com itens marcados: destinação em lote e "Mostrar só os selecionados".</li>
+          <li><b>Busca com vários valores:</b> nas barras de busca, tecle <b>Enter</b> depois de cada valor, separe com <b>;</b> ou vírgula, ou <b>cole uma lista</b> (por exemplo, números de NF copiados de uma coluna do Excel). Cada valor vira uma etiqueta e aparece o que tiver qualquer um deles. Nos filtros das colunas da memória de cálculo, separe os valores com ";".</li>
           <li>Gere o <b>Excel</b> (com base legal e fundamentação), o <b>requerimento</b> (Word/PDF) e a <b>lista para o e-Fazenda</b>.</li>
           <li>Botão <b>SOS Reforma</b> (tela Revisão): gera a relação dos produtos no modelo do SOS Reforma — CNPJ, NCM, Descrição, GTIN e Código do Produto, um produto por linha — para conferir NCM e classificação. Vale a empresa e a referência escolhidas no topo; a empresa precisa ter CNPJ cadastrado.</li>
         </ol>
@@ -1968,7 +2289,78 @@
       renderRevResults();
     },
     'clear-filters': () => { App.ui.rev = defaultUI().rev; savePrefs(); renderAll(); },
-    'page': el => { const t = el.dataset.t; App.ui[t].page = Math.max(1, +el.dataset.p); t === 'rev' ? renderRevResults() : t === 'itens' ? renderItensResults() : t === 'memoria' ? renderMemoriaResults() : renderNotasResults(); },
+    'page': el => { const t = el.dataset.t; App.ui[t].page = Math.max(1, +el.dataset.p); t === 'rev' ? renderRevResults() : t === 'itens' ? renderItensResults() : t === 'memoria' ? renderMemoriaResults() : t === 'ent' ? renderEntradasResults() : renderNotasResults(); },
+    // busca com vários valores
+    'ms-rm': el => {
+      const g = el.dataset.g, f = App.ui[g];
+      f.termos = (f.termos || []).filter((x, i) => i !== +el.dataset.i);
+      f.page = 1; savePrefs(); atualizarChips(g); renderGrupo(g);
+      const inp = document.querySelector(`[data-f="${g}.q"]`); if (inp) inp.focus();
+    },
+    'ms-clear': el => { const g = el.dataset.g; App.ui[g].termos = []; App.ui[g].page = 1; savePrefs(); atualizarChips(g); renderGrupo(g); },
+    // seleção de várias notas e itens
+    'sel-clear': el => { const t = el.dataset.t; selSet(t).clear(); App.ui[t].soSel = false; App.ui[t].page = 1; renderSel(t); },
+    'sel-todos': el => {
+      const t = el.dataset.t, ids = App.filtro[t] || [];
+      ids.forEach(id => selSet(t).add(id));
+      renderSel(t);
+      toast(`${ids.length} ${t === 'notas' ? 'nota(s) selecionada(s)' : 'item(ns) selecionado(s)'}.`, 'ok');
+    },
+    'aplicar-sit': () => marcarSituacao(App.sitLote || ''),
+    'aplicar-dest': el => {
+      const t = el.dataset.t;
+      const itens = t === 'ent' ? itensSefazSel() : [...App.selItens].map(id => App.model.itemsById.get(id)).filter(Boolean);
+      if (!itens.length) return;
+      const v = App.destLote || '';
+      const nome = v ? L.DESTINACOES[v] : 'Automático';
+      const nEq = itens.filter(it => it.tipo !== 'ST').length;
+      if (!confirm(`Gravar a destinação "${nome}" em ${itens.length} item(ns) cobrado(s)? Vale para o produto (pelo GTIN ou pela descrição) em todas as notas da empresa.`)) return;
+      const n = gravarDestinacao(itens, v);
+      commit({ render: false });
+      renderNav(); renderNotasView();
+      toast(`Destinação "${nome}" gravada em ${n} produto(s).${nEq ? ` ${nEq} item(ns) da Equalização: a destinação não muda essa cobrança.` : ''}`, 'ok', 6000);
+    },
+    'notas-ver-itens': () => {
+      const keys = new Set([...App.selNotas].filter(k => App.model.nfsByKey.has(k)));
+      const ids = App.model.items.filter(it => inScope(it) && keys.has(it.nfKey)).map(it => it.id);
+      if (!ids.length) return toast('As notas selecionadas não têm itens com memória de cálculo importada.', 'err');
+      App.selItens = new Set(ids);
+      Object.assign(App.ui.itens, { q: '', termos: [], tipo: '', revisao: '', esc: '', soSel: true, page: 1, abertos: [] });
+      App.ui.notas.modo = 'itens';
+      savePrefs(); renderAll();
+      toast(`Mostrando os ${ids.length} item(ns) das ${keys.size} nota(s) selecionada(s).`, 'ok');
+    },
+    'ent-ver-itens': () => {
+      const its = itensSefazSel();
+      if (!its.length) return;
+      const fora = its.filter(it => !inScope(it));
+      if (fora.length) {
+        if (App.ui.ref && fora.some(it => it.referencia !== App.ui.ref)) App.ui.ref = '';
+        if (App.ui.empresa && fora.some(it => it.companyId !== App.ui.empresa)) App.ui.empresa = '';
+      }
+      App.selItens = new Set(its.map(it => it.id));
+      Object.assign(App.ui.itens, { q: '', termos: [], tipo: '', revisao: '', esc: '', soSel: true, page: 1, abertos: [] });
+      App.ui.notas.modo = 'itens';
+      savePrefs(); renderAll();
+      toast(`${its.length} item(ns) cobrado(s) pela SEFAZ correspondem aos selecionados.${fora.length ? ' Há cobranças de outra referência: o topo passou para todas as referências.' : ''}`, 'ok', 6000);
+    },
+    'ent-classe': el => { App.ui.ent.classe = el.dataset.v; App.ui.ent.page = 1; savePrefs(); renderEntradasResults(); },
+    'ent-da-nf': el => {
+      const N = (cruzEnt().porNfKey.get(el.dataset.nf) || [])[0];
+      if (!N) return;
+      const extra = {};
+      if (App.ui.ref && N.ref && App.ui.ref !== N.ref) extra.ref = N.ref;
+      if (App.ui.empresa && N.companyId && App.ui.empresa !== N.companyId) extra.empresa = N.companyId;
+      Object.assign(App.ui.ent, { q: '', termos: [N.chave || 'NF ' + N.nf], classe: '', origem: '', cob: '', soSel: false, page: 1 });
+      App.ui.notas.modo = 'entradas';
+      setView('notas', extra);
+    },
+    'export-entradas': () => {
+      try {
+        const r = R.exportarEntradas(App.model, entRows(), App.ui.ref);
+        toast(`Planilha gerada: ${r.itens} item(ns) de ${r.notas} nota(s) de entrada.`, 'ok');
+      } catch (e) { console.error(e); toast('Não foi possível gerar a planilha: ' + h(e.message), 'err'); }
+    },
     'clear-sel': () => { App.sel.clear(); renderRevResults(); },
     'bulk-status': el => {
       const s = el.dataset.v;
@@ -2110,7 +2502,7 @@
     'wipe': () => {
       if (!global.confirm('Apagar TODOS os dados (empresas, documentos, decisões e tabelas) deste navegador?')) return;
       if (!global.confirm('Confirma? Sem backup não será possível recuperar.')) return;
-      App.state = ST.estadoInicial(); App.sel.clear(); App.ui.empresa = ''; App.ui.ref = '';
+      App.state = ST.estadoInicial(); limparSelecoes(); App.ui.empresa = ''; App.ui.ref = '';
       commit(); toast('Dados apagados.', 'ok');
     }
   };
@@ -2124,17 +2516,23 @@
     App.ui[grp][k] = el.type === 'checkbox' ? el.checked : el.value;
     App.ui[grp].page = 1;
     savePrefs();
-    if (grp === 'rev') renderRevResults();
-    else if (grp === 'itens') { App.ui.itens.abertos = []; renderItensResults(); }
-    else if (grp === 'memoria') { App.ui.memoria.fechados = []; renderMemoriaResults(); }
-    else renderNotasResults();
+    renderGrupo(grp);
   }
+  /** Ao trocar a empresa ou a referência do topo, as seleções deixam de valer. */
+  function limparSelecoes() {
+    App.sel.clear(); App.selNotas.clear(); App.selItens.clear(); App.selEnt.clear();
+    App.ui.notas.soSel = App.ui.itens.soSel = App.ui.ent.soSel = false;
+  }
+  /** Depois de redesenhar a lista, devolve o foco à caixa de seleção que foi clicada. */
+  function refocar(seletor) { const el = document.querySelector(seletor); if (el) el.focus({ preventScroll: true }); }
   const setFilterDebounced = U.debounce(setFilter, 220);
 
   /* ============================================================
    * Eventos
    * ============================================================ */
   function onClick(e) {
+    // clique no espaço vazio da barra de busca com etiquetas leva ao campo
+    if (e.target.classList && e.target.classList.contains('ms-box')) { const inp = e.target.querySelector('input'); if (inp) inp.focus(); return; }
     const go = e.target.closest('[data-go]');
     if (go) {
       e.preventDefault();
@@ -2142,6 +2540,7 @@
       if ('empresa' in go.dataset) extra.empresa = go.dataset.empresa;
       if ('ref' in go.dataset) extra.ref = go.dataset.ref;
       if ('regra' in go.dataset) extra.regra = go.dataset.regra;
+      if ('modo' in go.dataset) App.ui.notas.modo = go.dataset.modo;
       closeModal();
       return setView(go.dataset.go, extra);
     }
@@ -2169,6 +2568,27 @@
       box.querySelectorAll('[data-sel]').forEach(cb => { t.checked ? App.sel.add(cb.dataset.sel) : App.sel.delete(cb.dataset.sel); });
       return renderRevResults();
     }
+    if (t.matches('[data-mk]')) {
+      const tp = t.dataset.mk, id = t.dataset.id;
+      t.checked ? selSet(tp).add(id) : selSet(tp).delete(id);
+      renderSel(tp);
+      return refocar(`input[data-mk="${tp}"][data-id="${CSS.escape(id)}"]`);
+    }
+    if (t.matches('[data-mkall]')) {
+      const tp = t.dataset.mkall;
+      (App.pag[tp] || []).forEach(id => { t.checked ? selSet(tp).add(id) : selSet(tp).delete(id); });
+      renderSel(tp);
+      return refocar(`input[data-mkall="${tp}"]`);
+    }
+    if (t.matches('[data-mkgrp]')) {
+      const tp = t.dataset.mkgrp, k = t.dataset.k;
+      ((App.grp[tp] && App.grp[tp].get(k)) || []).forEach(id => { t.checked ? selSet(tp).add(id) : selSet(tp).delete(id); });
+      renderSel(tp);
+      return refocar(`input[data-mkgrp="${tp}"][data-k="${CSS.escape(k)}"]`);
+    }
+    if (t.matches('[data-sonly]')) { const tp = t.dataset.sonly; App.ui[tp].soSel = t.checked; App.ui[tp].page = 1; renderSel(tp); return refocar(`input[data-sonly="${tp}"]`); }
+    if (t.matches('[data-bulk-dest]')) { App.destLote = t.value; return; }
+    if (t.matches('[data-bulk-sit]')) { App.sitLote = t.value; return; }
     if (t.matches('[data-f]')) return setFilter(t);
     if (t.matches('[data-dec]')) return saveDecision(t);
     if (t.matches('[data-dest]')) return setDestinacao(t);
@@ -2195,8 +2615,8 @@
     if (t.matches('[data-vpar]')) return setVendasParam(t);
     if (t.matches('[data-vaj]')) return setVendasAjuste(t, 'sit');
     if (t.matches('[data-vcest]')) return setVendasAjuste(t, 'cest');
-    if (t.id === 'scope-empresa') { App.ui.empresa = t.value; App.sel.clear(); savePrefs(); return renderAll(); }
-    if (t.id === 'scope-ref') { App.ui.ref = t.value; App.sel.clear(); savePrefs(); return renderAll(); }
+    if (t.id === 'scope-empresa') { App.ui.empresa = t.value; limparSelecoes(); savePrefs(); return renderAll(); }
+    if (t.id === 'scope-ref') { App.ui.ref = t.value; limparSelecoes(); savePrefs(); return renderAll(); }
   }
 
   const subBuscaDebounced = U.debounce(v => { App.ui.subQ = v; const box = $('#sub-res'); if (box) box.innerHTML = subResultados(); }, 200);
@@ -2205,7 +2625,6 @@
     if (t.matches('[data-f]') && (t.type === 'search' || t.type === 'text')) setFilterDebounced(t);
     if (t.id === 'sub-q') subBuscaDebounced(t.value);
     if (t.matches('[data-mf]')) filtroColunaDebounced(t);
-    if (t.id === 'vendas-q') vendasBuscaDebounced(t.value);
   }
 
   function bind() {
@@ -2217,6 +2636,22 @@
       if ((e.key === 'Enter' || e.key === ' ') && e.target.id === 'dropzone') { e.preventDefault(); $('#file-input').click(); }
       if (e.key === 'Enter' && e.target.matches && e.target.matches('tr[data-fid]')) openFinding(e.target.dataset.fid);
       if (e.key === 'Enter' && e.target.matches && e.target.matches('tr[data-nf]')) openNF(e.target.dataset.nf);
+      // busca com vários valores: Enter fixa o valor digitado; Backspace com o campo vazio tira o último
+      const ms = e.target.matches && e.target.matches('input[data-f]') && e.target.closest('.search.ms');
+      if (ms) {
+        const g = ms.dataset.ms, f = App.ui[g];
+        if (e.key === 'Enter') { e.preventDefault(); fixarTermos(g, e.target.value); }
+        else if (e.key === 'Backspace' && !e.target.value && (f.termos || []).length) { e.preventDefault(); f.termos = f.termos.slice(0, -1); f.page = 1; savePrefs(); atualizarChips(g); renderGrupo(g); }
+      }
+    });
+    // lista colada na busca (várias linhas, colunas do Excel, ";" ou vírgulas) vira um valor por etiqueta
+    document.addEventListener('paste', e => {
+      const t = e.target;
+      if (!t.matches || !t.matches('.search.ms input[data-f]')) return;
+      const txt = (e.clipboardData && e.clipboardData.getData('text')) || '';
+      if (U.termosBusca(txt).length < 2 && !/[\n\r\t;]/.test(txt.trim())) return; // um valor só: colagem normal
+      e.preventDefault();
+      fixarTermos(t.closest('.search.ms').dataset.ms, (t.value ? t.value + '\n' : '') + txt);
     });
     $('#overlay').addEventListener('click', () => { closeModal(); closeDrawer(); });
     $('#file-input').addEventListener('change', e => { const f = e.target.files; importFiles(f).finally(() => { e.target.value = ''; }); });
@@ -2228,7 +2663,7 @@
         const obj = JSON.parse(await f.text());
         if (!obj || !Array.isArray(obj.docs) || !Array.isArray(obj.companies)) throw new Error('arquivo não é um backup do Revisor ICMS-ST');
         if (!global.confirm(`Substituir os dados atuais pelo backup (${obj.companies.length} empresa(s), ${obj.docs.length} documento(s))?`)) return;
-        App.state = ST.normalizar(obj); App.sel.clear();
+        App.state = ST.normalizar(obj); limparSelecoes();
         commit(); toast('Backup restaurado.', 'ok');
       } catch (err) { toast('Backup inválido: ' + h(err.message), 'err'); }
     });
@@ -2250,6 +2685,9 @@
     if (!App.ui.memoria.filtros || typeof App.ui.memoria.filtros !== 'object') App.ui.memoria.filtros = {};
     App.ui.docs = { kind: '' };
     App.ui.vendas = Object.assign(defaultUI().vendas, App.ui.vendas || {});
+    App.ui.ent = Object.assign(defaultUI().ent, App.ui.ent || {});
+    ['rev', 'notas', 'itens', 'memoria', 'ent', 'vendas'].forEach(g => { if (!Array.isArray(App.ui[g].termos)) App.ui[g].termos = []; });
+    App.ui.notas.soSel = App.ui.itens.soSel = App.ui.ent.soSel = false;
     aplicarMenu(ST.prefGet('menu', '') === 'recolhido');
     App.state = await ST.load();
     recompute();

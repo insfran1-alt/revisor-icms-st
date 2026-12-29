@@ -137,6 +137,27 @@
 
   U.slug = s => U.norm(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
 
+  /* ---------- Busca com vários termos ---------- */
+  /** Termos de uma busca: separados por ";", "|", vírgula (fora de valor com centavos, como "1.000,00"), quebra de linha ou tabulação.
+   *  Uma lista só de números separados por espaço (NFs, NCMs, CNPJs) também vira vários termos. */
+  U.termosBusca = s => {
+    const txt = String(s ?? '').replace(/(\d),(\d{2})(?!\d)/g, '$1\u0001$2');
+    const out = [];
+    txt.split(/[;|\n\r\t,]+/).forEach(p => {
+      const t = p.replace(/\u0001/g, ',').trim();
+      if (!t) return;
+      if (/^[\d./-]+(?:\s+[\d./-]+)+$/.test(t)) t.split(/\s+/).forEach(x => out.push(x));
+      else out.push(t);
+    });
+    return U.uniq(out);
+  };
+  /** Filtro de busca: o texto passa se tiver qualquer um dos termos (cada termo, com todas as suas palavras). Sem termos, tudo passa. */
+  U.buscaMulti = termos => {
+    const ts = (termos || []).map(t => U.norm(t).split(' ').filter(Boolean)).filter(w => w.length);
+    if (!ts.length) return () => true;
+    return texto => { const n = U.norm(texto); return ts.some(ws => ws.every(w => n.includes(w))); };
+  };
+
   /** Posições de 1 a total que não estão no conjunto, em faixas: ["16–30", "61"]. */
   U.faixasFaltantes = (presentes, total) => {
     const out = [];
